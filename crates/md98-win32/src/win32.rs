@@ -589,6 +589,84 @@ impl Drop for AppIcons {
     }
 }
 
+struct StreamInCtx<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+unsafe extern "system" fn stream_in_cb(
+    dw_cookie: usize,
+    pb_buff: *mut u8,
+    cb: i32,
+    pcb: *mut i32,
+) -> DWORD {
+    if dw_cookie == 0 || pb_buff.is_null() || pcb.is_null() || cb <= 0 {
+        return 1;
+    }
+    let ctx = &mut *(dw_cookie as *mut StreamInCtx<'_>);
+    let remaining = ctx.bytes.len().saturating_sub(ctx.pos);
+    // Keep UTF-16LE transfers on an even 2-byte boundary
+    let max_bytes = (cb as usize) & !1;
+    let to_copy = remaining.min(max_bytes);
+    if to_copy > 0 {
+        ptr::copy_nonoverlapping(ctx.bytes.as_ptr().add(ctx.pos), pb_buff, to_copy);
+        ctx.pos += to_copy;
+    }
+    *pcb = to_copy as i32;
+    0
+}
+
+unsafe extern "system" fn stream_out_cb(
+    dw_cookie: usize,
+    pb_buff: *mut u8,
+    cb: i32,
+    pcb: *mut i32,
+) -> DWORD {
+    if dw_cookie == 0 || pb_buff.is_null() || pcb.is_null() || cb < 0 {
+        return 1;
+    }
+    let out = &mut *(dw_cookie as *mut Vec<u8>);
+    let n = cb as usize;
+    if n > 0 {
+        out.extend_from_slice(core::slice::from_raw_parts(pb_buff, n));
+    }
+    *pcb = cb;
+    0
+}
+
+fn encode_utf16le_bytes(s: &str, to_crlf: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len().saturating_mul(2) + 8);
+    let mut prev_cr = false;
+    for ch in s.chars() {
+        if to_crlf && ch == '\n' && !prev_cr {
+            out.extend_from_slice(&(b'\r' as u16).to_le_bytes());
+        }
+        let mut buf = [0u16; 2];
+        for &u in ch.encode_utf16(&mut buf).iter() {
+            out.extend_from_slice(&u.to_le_bytes());
+        }
+        prev_cr = ch == '\r';
+    }
+    out
+}
+
+fn decode_utf16le_bytes_to_utf8_lf(bytes: &[u8], u16_scratch: &mut Vec<u16>) -> String {
+    u16_scratch.clear();
+    let pairs = bytes.len() / 2;
+    u16_scratch.reserve(pairs);
+    for chunk in bytes.chunks_exact(2) {
+        u16_scratch.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+    // Strip optional UTF-16 BOM if RichEdit ever emitted one
+    let slice = if u16_scratch.first() == Some(&0xFEFF) {
+        &u16_scratch[1..]
+    } else {
+        &u16_scratch[..]
+    };
+    let decoded = String::from_utf16_lossy(slice);
+    normalize_to_lf(&decoded)
+}
+
 /// Safe wrapper around the `RichEdit 2.0` child window (`RICHED20.DLL`).
 #[derive(Clone, Copy)]
 pub struct RichEdit(pub HWND);
@@ -709,60 +787,81 @@ impl RichEdit {
         }
     }
 
-    pub fn get_selected_cp1252(self, cr: CHARRANGE) -> Vec<u8> {
-        if cr.cpMax <= cr.cpMin {
-            return Vec::new();
+    fn stream_in_utf16_bytes(self, utf16le_bytes: &[u8], selection_only: bool) {
+        let mut ctx = StreamInCtx {
+            bytes: utf16le_bytes,
+            pos: 0,
+        };
+        let mut es = EDITSTREAM {
+            dwCookie: (&mut ctx as *mut StreamInCtx<'_>) as usize,
+            dwError: 0,
+            pfnCallback: stream_in_cb,
+        };
+        let flags = SF_TEXT | SF_UNICODE | if selection_only { SFF_SELECTION } else { 0 };
+        unsafe {
+            SendMessageA(self.0, EM_STREAMIN, flags, &mut es as *mut EDITSTREAM as LPARAM);
         }
-        let sel_len = (cr.cpMax - cr.cpMin) as usize;
-        let mut buf = vec![0u8; sel_len + 4];
-        let copied =
-            unsafe { SendMessageA(self.0, EM_GETSELTEXT, 0, buf.as_mut_ptr() as LPARAM) } as usize;
-        buf.truncate(copied.min(buf.len()));
-        buf
     }
 
+    fn stream_out_utf16_bytes(self, raw_bytes_buf: &mut Vec<u8>, selection_only: bool) {
+        raw_bytes_buf.clear();
+        let mut es = EDITSTREAM {
+            dwCookie: (raw_bytes_buf as *mut Vec<u8>) as usize,
+            dwError: 0,
+            pfnCallback: stream_out_cb,
+        };
+        let flags = SF_TEXT | SF_UNICODE | if selection_only { SFF_SELECTION } else { 0 };
+        unsafe {
+            SendMessageA(self.0, EM_STREAMOUT, flags, &mut es as *mut EDITSTREAM as LPARAM);
+        }
+    }
+
+    pub fn get_selected_utf8(self) -> String {
+        let mut raw = Vec::new();
+        let mut u16_buf = Vec::new();
+        self.stream_out_utf16_bytes(&mut raw, true);
+        decode_utf16le_bytes_to_utf8_lf(&raw, &mut u16_buf)
+    }
+
+    /// Stream UTF-8 LF text into RichEdit 2.0 as native UTF-16LE CRLF (zero CP1252 data loss).
     pub fn set_text_lf(self, utf8_lf: &str) {
-        let crlf = normalize_to_crlf(utf8_lf);
-        let mut ansi = utf8_to_cp1252(&crlf);
-        ansi.push(0);
-        unsafe {
-            SendMessageA(self.0, WM_SETTEXT, 0, ansi.as_ptr() as LPARAM);
-        }
+        let bytes = encode_utf16le_bytes(utf8_lf, true);
+        self.stream_in_utf16_bytes(&bytes, false);
     }
 
-    pub fn replace_selection_raw_cp1252(self, utf8_text: &str, undoable: bool) {
-        let mut ansi = utf8_to_cp1252(utf8_text);
-        ansi.push(0);
-        unsafe {
+    /// Replace current selection with UTF-16 text: uses `EM_SETTEXTEX` on RichEdit 3.0+
+    /// (preserving undo cleanly) and falls back automatically to `EM_STREAMIN(SFF_SELECTION)`
+    /// on stock Windows 98 SE RichEdit 2.0.
+    pub fn replace_selection_raw_utf16(self, utf8_text: &str, undoable: bool) {
+        let mut u16_nul: Vec<u16> = utf8_text.encode_utf16().collect();
+        u16_nul.push(0);
+        let st = SETTEXTEX {
+            flags: ST_SELECTION | if undoable { ST_KEEPUNDO } else { ST_DEFAULT },
+            codepage: CP_UNICODE,
+        };
+        let res = unsafe {
             SendMessageA(
                 self.0,
-                EM_REPLACESEL,
-                usize::from(undoable),
-                ansi.as_ptr() as LPARAM,
-            );
+                EM_SETTEXTEX,
+                &st as *const SETTEXTEX as WPARAM,
+                u16_nul.as_ptr() as LPARAM,
+            )
+        };
+        if res == 0 {
+            let bytes = encode_utf16le_bytes(utf8_text, false);
+            self.stream_in_utf16_bytes(&bytes, true);
         }
     }
 
     pub fn replace_selection_lf(self, utf8_lf: &str, undoable: bool) {
         let crlf = normalize_to_crlf(utf8_lf);
-        self.replace_selection_raw_cp1252(&crlf, undoable);
+        self.replace_selection_raw_utf16(&crlf, undoable);
     }
 
-    pub fn read_to_utf8_lf(self, raw_ansi_buf: &mut Vec<u8>) -> String {
-        let len = unsafe { SendMessageA(self.0, WM_GETTEXTLENGTH, 0, 0) } as usize;
-        raw_ansi_buf.clear();
-        raw_ansi_buf.resize(len + 1, 0);
-        let copied = unsafe {
-            SendMessageA(
-                self.0,
-                WM_GETTEXT,
-                raw_ansi_buf.len(),
-                raw_ansi_buf.as_mut_ptr() as LPARAM,
-            )
-        } as usize;
-        let actual = copied.min(len);
-        let decoded = cp1252_to_utf8(&raw_ansi_buf[..actual]);
-        normalize_to_lf(&decoded)
+    /// Stream the full document out of RichEdit 2.0 as native UTF-16LE and decode to UTF-8 LF.
+    pub fn read_to_utf8_lf(self, raw_bytes_buf: &mut Vec<u8>, u16_scratch: &mut Vec<u16>) -> String {
+        self.stream_out_utf16_bytes(raw_bytes_buf, false);
+        decode_utf16le_bytes_to_utf8_lf(raw_bytes_buf, u16_scratch)
     }
 
     pub fn set_font(self, font: HFONT) {
@@ -787,7 +886,7 @@ impl RichEdit {
             cf.dwMask = CFM_COLOR | CFM_FACE | CFM_SIZE;
             cf.crTextColor = fg;
             cf.yHeight = (font.point_size as i32) * 20; // twips (1 pt = 20 twips)
-            cf.bCharSet = ANSI_CHARSET as u8;
+            cf.bCharSet = DEFAULT_CHARSET as u8;
             let face_bytes = utf8_to_cp1252(&font.face);
             let n = face_bytes.len().min(31);
             cf.szFaceName[..n].copy_from_slice(&face_bytes[..n]);

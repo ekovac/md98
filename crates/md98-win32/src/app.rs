@@ -13,9 +13,9 @@ use crate::win32::{self, RichEdit};
 use crate::win32_ffi::*;
 use core::ptr;
 use md98_core::{
-    compute_live_wrap_break, cp1252_to_utf8, find_cp1252, is_line_in_fenced_code,
-    layout_markdown_with_theme, normalize_to_lf, reflow_markdown, replace_all_text, utf8_to_cp1252,
-    DocumentLayout, LayoutConfig, ThemePalette,
+    compute_live_wrap_break, cp1252_to_utf8, find_utf16, is_line_in_fenced_code,
+    layout_markdown_with_theme, reflow_markdown, replace_all_text, utf8_to_cp1252, DocumentLayout,
+    LayoutConfig, ThemePalette,
 };
 
 const DEBOUNCE_MS: u32 = 250;
@@ -162,7 +162,8 @@ struct AppState {
     layout: DocumentLayout,
 
     // Reusable scratch buffers to minimize heap churn on 40 MB RAM
-    raw_ansi_buf: Vec<u8>,
+    raw_stream_buf: Vec<u8>,
+    raw_u16_buf: Vec<u16>,
     utf8_buf: String,
 
     current_file: Option<String>,
@@ -420,7 +421,7 @@ impl AppState {
         if reflowed == self.utf8_buf {
             return false;
         }
-        let max_cp = reflowed.chars().count() as i32;
+        let max_cp = reflowed.encode_utf16().count() as i32;
         self.suppress_change = true;
         self.editor.set_text_lf(&reflowed);
         self.editor.set_modified(true);
@@ -438,8 +439,7 @@ impl AppState {
     fn reflow_editor_text(&mut self) {
         let cr = self.editor.get_selection();
         if cr.cpMax > cr.cpMin {
-            let sel_bytes = self.editor.get_selected_cp1252(cr);
-            let sel_utf8 = normalize_to_lf(&cp1252_to_utf8(&sel_bytes));
+            let sel_utf8 = self.editor.get_selected_utf8();
             let reflowed = reflow_markdown(&sel_utf8, self.prefs.wrap_width.columns());
             if reflowed != sel_utf8 {
                 self.suppress_change = true;
@@ -470,21 +470,24 @@ impl AppState {
             return;
         }
         self.read_editor_to_utf8();
-        // Locate hard-newline boundaries directly in CP1252-LF offsets (not soft-wrapped display lines)
-        let cp1252 = utf8_to_cp1252(&self.utf8_buf);
-        let caret = (cr.cpMin.max(0) as usize).min(cp1252.len());
-        let hard_start = cp1252[..caret]
+        // Locate hard-newline boundaries directly in UTF-16 LF offsets (1:1 aligned with CHARRANGE)
+        let u16_doc: Vec<u16> = self.utf8_buf.encode_utf16().collect();
+        let caret = (cr.cpMin.max(0) as usize).min(u16_doc.len());
+        let hard_start = u16_doc[..caret]
             .iter()
-            .rposition(|&b| b == b'\n')
+            .rposition(|&u| u == b'\n' as u16)
             .map(|i| i + 1)
             .unwrap_or(0);
-        let hard_end = cp1252[caret..]
+        let hard_end = u16_doc[caret..]
             .iter()
-            .position(|&b| b == b'\n')
+            .position(|&u| u == b'\n' as u16)
             .map(|i| caret + i)
-            .unwrap_or(cp1252.len());
-        let hard_line_idx = cp1252[..hard_start].iter().filter(|&&b| b == b'\n').count();
-        let line_str = cp1252_to_utf8(&cp1252[hard_start..hard_end]);
+            .unwrap_or(u16_doc.len());
+        let hard_line_idx = u16_doc[..hard_start]
+            .iter()
+            .filter(|&&u| u == b'\n' as u16)
+            .count();
+        let line_str = String::from_utf16_lossy(&u16_doc[hard_start..hard_end]);
 
         let in_fence = is_line_in_fenced_code(&self.utf8_buf, hard_line_idx);
         let Some((break_char_off, insert_str)) =
@@ -493,19 +496,24 @@ impl AppState {
             return;
         };
 
-        let break_cp = (hard_start + break_char_off) as i32;
+        let break_u16_off: usize = line_str
+            .chars()
+            .take(break_char_off)
+            .map(char::len_utf16)
+            .sum();
+        let break_cp = (hard_start + break_u16_off) as i32;
         if cr.cpMin <= break_cp {
             return;
         }
 
-        let cont_chars = insert_str.chars().count().saturating_sub(2) as i32;
-        let new_pos = cr.cpMin + cont_chars;
+        let cont_u16 = insert_str.encode_utf16().count().saturating_sub(2) as i32;
+        let new_pos = cr.cpMin + cont_u16;
         self.suppress_change = true;
         self.editor.set_selection(CHARRANGE {
             cpMin: break_cp,
             cpMax: break_cp + 1,
         });
-        self.editor.replace_selection_raw_cp1252(&insert_str, true);
+        self.editor.replace_selection_raw_utf16(&insert_str, true);
         self.editor.set_selection(CHARRANGE {
             cpMin: new_pos,
             cpMax: new_pos,
@@ -550,8 +558,9 @@ impl AppState {
         // Pre-fill Find box with current single-line selection if non-empty
         let cr = self.editor.get_selection();
         if cr.cpMax > cr.cpMin && (cr.cpMax - cr.cpMin) < 128 {
-            let sel = self.editor.get_selected_cp1252(cr);
-            if !sel.contains(&b'\r') && !sel.contains(&b'\n') && !sel.is_empty() {
+            let sel_utf8 = self.editor.get_selected_utf8();
+            if !sel_utf8.contains('\r') && !sel_utf8.contains('\n') && !sel_utf8.is_empty() {
+                let sel = utf8_to_cp1252(&sel_utf8);
                 let n = sel.len().min(self.find_buf.len() - 1);
                 self.find_buf[..n].copy_from_slice(&sel[..n]);
                 self.find_buf[n] = 0;
@@ -584,8 +593,8 @@ impl AppState {
             return false;
         }
         self.read_editor_to_utf8();
-        let hay = utf8_to_cp1252(&self.utf8_buf);
-        let ndl = utf8_to_cp1252(&needle_utf8);
+        let hay: Vec<u16> = self.utf8_buf.encode_utf16().collect();
+        let ndl: Vec<u16> = needle_utf8.encode_utf16().collect();
 
         let cr = self.editor.get_selection();
         let down = (self.find_flags & FR_DOWN) != 0;
@@ -597,7 +606,7 @@ impl AppState {
             cr.cpMin.max(0) as usize
         };
 
-        if let Some((m_start, m_end)) = find_cp1252(&hay, &ndl, start_pos, down, match_case, whole_word) {
+        if let Some((m_start, m_end)) = find_utf16(&hay, &ndl, start_pos, down, match_case, whole_word) {
             self.editor.set_selection(CHARRANGE {
                 cpMin: m_start as i32,
                 cpMax: m_end as i32,
@@ -630,12 +639,12 @@ impl AppState {
         let mut selection_matches = false;
         if cr.cpMax > cr.cpMin {
             self.read_editor_to_utf8();
-            let hay = utf8_to_cp1252(&self.utf8_buf);
-            let ndl = utf8_to_cp1252(&needle_utf8);
+            let hay: Vec<u16> = self.utf8_buf.encode_utf16().collect();
+            let ndl: Vec<u16> = needle_utf8.encode_utf16().collect();
             let s = cr.cpMin.max(0) as usize;
             let e = cr.cpMax.max(0) as usize;
             if e - s == ndl.len() && e <= hay.len() {
-                if let Some((ms, me)) = find_cp1252(&hay, &ndl, s, true, match_case, whole_word) {
+                if let Some((ms, me)) = find_utf16(&hay, &ndl, s, true, match_case, whole_word) {
                     selection_matches = ms == s && me == e;
                 }
             }
@@ -844,7 +853,9 @@ impl AppState {
     }
 
     fn read_editor_to_utf8(&mut self) {
-        self.utf8_buf = self.editor.read_to_utf8_lf(&mut self.raw_ansi_buf);
+        self.utf8_buf = self
+            .editor
+            .read_to_utf8_lf(&mut self.raw_stream_buf, &mut self.raw_u16_buf);
     }
 
     fn relayout_preview_from_editor(&mut self) {
@@ -1622,7 +1633,8 @@ pub fn run() {
             gdi,
             backbuf: ViewportBackBuffer::new(),
             layout: DocumentLayout::new(),
-            raw_ansi_buf: Vec::with_capacity(8192),
+            raw_stream_buf: Vec::with_capacity(16384),
+            raw_u16_buf: Vec::with_capacity(8192),
             utf8_buf: String::with_capacity(8192),
             current_file: None,
             modified: false,

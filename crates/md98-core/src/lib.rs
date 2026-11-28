@@ -14,7 +14,7 @@ pub use layout::{
     COLOR_TABLE_STRIPE_BG, COLOR_TEXT,
 };
 pub use reflow::{compute_live_wrap_break, is_line_in_fenced_code, reflow_markdown, WRAP_WIDTHS};
-pub use search::{find_cp1252, replace_all_text};
+pub use search::{find_cp1252, find_utf16, replace_all_text};
 
 #[cfg(test)]
 mod tests {
@@ -331,6 +331,41 @@ let very_long_code_line_that_must_remain_completely_untouched_during_reflow = 12
         let (replaced, count) = replace_all_text(text, "hello", "hi", false, true);
         assert_eq!(count, 2);
         assert_eq!(replaced, "hi world, hi Win98! Hellos are nice.");
+    }
+
+    #[test]
+    fn utf16_arena_and_unicode_search_preserve_bmp_characters() {
+        let md = "Math: \u{03B1} + \u{03B2} \u{2192} \u{03A9} (\u{2260} 0), Polish \u{0142}\u{00F3}d\u{017A}, Alpha";
+        let mut doc = DocumentLayout::new();
+        layout_markdown(md, 500, &MockMeasurer, &mut doc);
+        let decoded: String = doc
+            .ops
+            .iter()
+            .filter_map(|op| match *op {
+                DrawOp::TextRun {
+                    utf16_offset,
+                    utf16_len,
+                    ..
+                } => Some(String::from_utf16_lossy(
+                    doc.text_utf16(utf16_offset, utf16_len),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert!(decoded.contains('\u{2192}'), "Missing arrow in utf16_arena: {decoded}");
+        assert!(decoded.contains('\u{03A9}'), "Missing Omega in utf16_arena: {decoded}");
+        assert!(decoded.contains('\u{0142}'), "Missing Polish ł in utf16_arena: {decoded}");
+
+        let hay: Vec<u16> = md.encode_utf16().collect();
+        let ndl: Vec<u16> = "alpha".encode_utf16().collect();
+        let m = find_utf16(&hay, &ndl, 0, true, false, true).expect("should find Alpha");
+        assert_eq!(String::from_utf16_lossy(&hay[m.0..m.1]), "Alpha");
+
+        // Replace All must preserve non-CP1252 chars verbatim
+        let (rep, cnt) = replace_all_text(md, "Alpha", "Beta", true, true);
+        assert_eq!(cnt, 1);
+        assert!(rep.contains("\u{03B1} + \u{03B2} \u{2192} \u{03A9} (\u{2260} 0)"));
+        assert!(rep.contains("Polish \u{0142}\u{00F3}d\u{017A}, Beta"));
     }
 
     #[test]

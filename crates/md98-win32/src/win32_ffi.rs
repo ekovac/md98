@@ -121,6 +121,16 @@ pub const EM_GETSELTEXT: UINT = WM_USER + 62;
 pub const EM_SETBKGNDCOLOR: UINT = WM_USER + 67;
 pub const EM_SETCHARFORMAT: UINT = WM_USER + 68;
 pub const EM_SETEVENTMASK: UINT = WM_USER + 69;
+pub const EM_STREAMIN: UINT = WM_USER + 73;
+pub const EM_STREAMOUT: UINT = WM_USER + 74;
+pub const EM_SETTEXTEX: UINT = WM_USER + 97;
+pub const SF_TEXT: WPARAM = 0x0001;
+pub const SF_UNICODE: WPARAM = 0x0010;
+pub const SFF_SELECTION: WPARAM = 0x8000;
+pub const ST_DEFAULT: DWORD = 0x0000;
+pub const ST_KEEPUNDO: DWORD = 0x0001;
+pub const ST_SELECTION: DWORD = 0x0002;
+pub const CP_UNICODE: UINT = 1200;
 pub const SCF_DEFAULT: WPARAM = 0x0000;
 pub const SCF_ALL: WPARAM = 0x0004;
 pub const CFM_FACE: DWORD = 0x2000_0000;
@@ -216,6 +226,7 @@ pub const DFC_BUTTON: UINT = 4;
 pub const DFCS_BUTTONCHECK: UINT = 0x0000;
 pub const DFCS_CHECKED: UINT = 0x0400;
 pub const LOGPIXELSY: i32 = 90;
+pub const TMPF_TRUETYPE: u8 = 0x04;
 
 // File / Common Dialog constants
 pub const INVALID_HANDLE_VALUE: HANDLE = (-1isize) as HANDLE;
@@ -388,6 +399,50 @@ pub struct CHARFORMATA {
     pub bPitchAndFamily: u8,
     pub szFaceName: [u8; 32],
     pub _pad: [u8; 2],
+}
+
+pub type EDITSTREAMCALLBACK =
+    unsafe extern "system" fn(dwCookie: usize, pbBuff: *mut u8, cb: i32, pcb: *mut i32) -> DWORD;
+
+/// RichEdit 2.0 `EDITSTREAM` for `EM_STREAMIN` / `EM_STREAMOUT` (`SF_TEXT | SF_UNICODE`).
+#[repr(C)]
+pub struct EDITSTREAM {
+    pub dwCookie: usize,
+    pub dwError: DWORD,
+    pub pfnCallback: EDITSTREAMCALLBACK,
+}
+
+/// RichEdit 3.0+ `SETTEXTEX` for `EM_SETTEXTEX` (gracefully falls back on stock RichEdit 2.0).
+#[repr(C)]
+pub struct SETTEXTEX {
+    pub flags: DWORD,
+    pub codepage: UINT,
+}
+
+/// Win32 `TEXTMETRICA` (56 bytes on 32-bit x86) for TrueType vs raster font detection.
+#[repr(C)]
+pub struct TEXTMETRICA {
+    pub tmHeight: i32,
+    pub tmAscent: i32,
+    pub tmDescent: i32,
+    pub tmInternalLeading: i32,
+    pub tmExternalLeading: i32,
+    pub tmAveCharWidth: i32,
+    pub tmMaxCharWidth: i32,
+    pub tmWeight: i32,
+    pub tmOverhang: i32,
+    pub tmDigitizedAspectX: i32,
+    pub tmDigitizedAspectY: i32,
+    pub tmFirstChar: u8,
+    pub tmLastChar: u8,
+    pub tmDefaultChar: u8,
+    pub tmBreakChar: u8,
+    pub tmItalic: u8,
+    pub tmUnderlined: u8,
+    pub tmStruckOut: u8,
+    pub tmPitchAndFamily: u8,
+    pub tmCharSet: u8,
+    pub _pad: [u8; 3],
 }
 
 #[repr(C)]
@@ -613,6 +668,7 @@ extern "system" {
     pub fn SetTextColor(hdc: HDC, color: COLORREF) -> COLORREF;
     pub fn SetBkMode(hdc: HDC, mode: i32) -> i32;
     pub fn TextOutA(hdc: HDC, x: i32, y: i32, lpString: *const u8, c: i32) -> BOOL;
+    pub fn TextOutW(hdc: HDC, x: i32, y: i32, lpString: *const u16, c: i32) -> BOOL;
     pub fn GetTextExtentExPointA(
         hdc: HDC,
         lpszString: *const u8,
@@ -622,6 +678,13 @@ extern "system" {
         lpnDx: *mut i32,
         lpSize: *mut SIZE,
     ) -> BOOL;
+    pub fn GetTextExtentPoint32W(
+        hdc: HDC,
+        lpString: *const u16,
+        c: i32,
+        psizl: *mut SIZE,
+    ) -> BOOL;
+    pub fn GetTextMetricsA(hdc: HDC, lptm: *mut TEXTMETRICA) -> BOOL;
     pub fn MoveToEx(hdc: HDC, x: i32, y: i32, lppt: *mut POINT) -> BOOL;
     pub fn LineTo(hdc: HDC, x: i32, y: i32) -> BOOL;
     pub fn Rectangle(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32) -> BOOL;

@@ -40,14 +40,15 @@ pub struct GdiCache {
     editor_spec: FontSpec,
     preview_spec: FontSpec,
     dpi_y: i32,
-    fonts: Vec<(FontStyle, HFONT)>,
+    fonts: Vec<(FontStyle, HFONT, bool)>,
     brushes: Vec<(COLORREF, HBRUSH)>,
     pens: Vec<((COLORREF, i32), HPEN)>,
     pub white_brush: HBRUSH,
     pub splitter_brush: HBRUSH,
     pub dark_splitter_brush: HBRUSH,
     measure_dc: HDC,
-    measure_scratch: RefCell<Vec<u8>>,
+    measure_scratch_cp1252: RefCell<Vec<u8>>,
+    measure_scratch_u16: RefCell<Vec<u16>>,
     pub stats: GdiStats,
 }
 
@@ -79,7 +80,8 @@ impl GdiCache {
             splitter_brush: ptr::null_mut(),
             dark_splitter_brush: ptr::null_mut(),
             measure_dc,
-            measure_scratch: RefCell::new(Vec::with_capacity(256)),
+            measure_scratch_cp1252: RefCell::new(Vec::with_capacity(256)),
+            measure_scratch_u16: RefCell::new(Vec::with_capacity(256)),
             stats,
         };
 
@@ -166,7 +168,7 @@ impl GdiCache {
 
     /// Rebuild cached preview fonts for a new base face/size with zero GDI handle leaks.
     pub fn set_preview_font(&mut self, spec: &FontSpec) {
-        for &(_, h) in &self.fonts {
+        for &(_, h, _) in &self.fonts {
             if !h.is_null() {
                 unsafe {
                     DeleteObject(h);
@@ -177,6 +179,19 @@ impl GdiCache {
         self.fonts.clear();
         self.preview_spec = spec.clone();
         self.prepopulate_preview_fonts();
+    }
+
+    fn is_truetype_font(&self, hfont: HFONT) -> bool {
+        if self.measure_dc.is_null() || hfont.is_null() {
+            return false;
+        }
+        unsafe {
+            let old = SelectObject(self.measure_dc, hfont);
+            let mut tm: TEXTMETRICA = core::mem::zeroed();
+            let ok = GetTextMetricsA(self.measure_dc, &mut tm);
+            SelectObject(self.measure_dc, old);
+            ok != 0 && (tm.tmPitchAndFamily & TMPF_TRUETYPE) != 0
+        }
     }
 
     fn create_font_raw(
@@ -195,7 +210,7 @@ impl GdiCache {
         lf.lfItalic = if italic { 1 } else { 0 };
         lf.lfUnderline = if underline { 1 } else { 0 };
         lf.lfStrikeOut = if strikeout { 1 } else { 0 };
-        lf.lfCharSet = ANSI_CHARSET as u8;
+        lf.lfCharSet = DEFAULT_CHARSET as u8;
         lf.lfOutPrecision = OUT_DEFAULT_PRECIS as u8;
         lf.lfClipPrecision = CLIP_DEFAULT_PRECIS as u8;
         lf.lfQuality = DEFAULT_QUALITY as u8;
@@ -223,7 +238,7 @@ impl GdiCache {
     }
 
     pub fn get_or_create_font(&mut self, style: FontStyle) -> HFONT {
-        for &(s, h) in &self.fonts {
+        for &(s, h, _) in &self.fonts {
             if s == style {
                 return h;
             }
@@ -258,17 +273,21 @@ impl GdiCache {
             style.strikethrough,
             style.monospace,
         );
-        self.fonts.push((style, h));
+        let is_tt = self.is_truetype_font(h);
+        self.fonts.push((style, h, is_tt));
         h
     }
 
-    pub fn lookup_font(&self, style: FontStyle) -> HFONT {
-        for &(s, h) in &self.fonts {
+    pub fn lookup_font(&self, style: FontStyle) -> (HFONT, bool) {
+        for &(s, h, is_tt) in &self.fonts {
             if s == style {
-                return h;
+                return (h, is_tt);
             }
         }
-        self.fonts.first().map(|&(_, h)| h).unwrap_or(ptr::null_mut())
+        self.fonts
+            .first()
+            .map(|&(_, h, is_tt)| (h, is_tt))
+            .unwrap_or((ptr::null_mut(), false))
     }
 
     pub fn get_or_create_brush(&mut self, color: COLORREF) -> HBRUSH {
@@ -358,37 +377,50 @@ impl GdiCache {
     }
 
     pub fn measure_text(&self, text: &str, style: FontStyle) -> (i32, i32) {
-        let hfont = self.lookup_font(style);
-        let mut scratch = self.measure_scratch.borrow_mut();
-        scratch.clear();
-        utf8_to_cp1252_into(text, &mut scratch);
-
+        let (hfont, is_tt) = self.lookup_font(style);
         let mut sz = SIZE { cx: 0, cy: 14 };
         if !self.measure_dc.is_null() && !hfont.is_null() {
             unsafe {
                 let old = SelectObject(self.measure_dc, hfont);
                 let mut fit: i32 = 0;
-                if scratch.is_empty() {
-                    GetTextExtentExPointA(
-                        self.measure_dc,
-                        b"Ag".as_ptr(),
-                        2,
-                        0,
-                        &mut fit,
-                        ptr::null_mut(),
-                        &mut sz,
-                    );
-                    sz.cx = 0;
+                if is_tt {
+                    let mut scratch = self.measure_scratch_u16.borrow_mut();
+                    scratch.clear();
+                    scratch.extend(text.encode_utf16());
+                    if scratch.is_empty() {
+                        let sample: [u16; 2] = [b'A' as u16, b'g' as u16];
+                        GetTextExtentPoint32W(self.measure_dc, sample.as_ptr(), 2, &mut sz);
+                        sz.cx = 0;
+                    } else {
+                        let len = scratch.len().min(4096) as i32;
+                        GetTextExtentPoint32W(self.measure_dc, scratch.as_ptr(), len, &mut sz);
+                    }
                 } else {
-                    GetTextExtentExPointA(
-                        self.measure_dc,
-                        scratch.as_ptr(),
-                        scratch.len() as i32,
-                        32767,
-                        &mut fit,
-                        ptr::null_mut(),
-                        &mut sz,
-                    );
+                    let mut scratch = self.measure_scratch_cp1252.borrow_mut();
+                    scratch.clear();
+                    utf8_to_cp1252_into(text, &mut scratch);
+                    if scratch.is_empty() {
+                        GetTextExtentExPointA(
+                            self.measure_dc,
+                            b"Ag".as_ptr(),
+                            2,
+                            0,
+                            &mut fit,
+                            ptr::null_mut(),
+                            &mut sz,
+                        );
+                        sz.cx = 0;
+                    } else {
+                        GetTextExtentExPointA(
+                            self.measure_dc,
+                            scratch.as_ptr(),
+                            scratch.len() as i32,
+                            32767,
+                            &mut fit,
+                            ptr::null_mut(),
+                            &mut sz,
+                        );
+                    }
                 }
                 SelectObject(self.measure_dc, old);
             }
@@ -416,7 +448,7 @@ impl Drop for GdiCache {
                 DeleteObject(self.dark_splitter_brush);
                 self.stats.objects_deleted += 1;
             }
-            for &(_, h) in &self.fonts {
+            for &(_, h, _) in &self.fonts {
                 if !h.is_null() {
                     DeleteObject(h);
                     self.stats.objects_deleted += 1;
@@ -597,18 +629,39 @@ pub fn paint_preview(
                     y,
                     cp1252_offset,
                     cp1252_len,
+                    utf16_offset,
+                    utf16_len,
                     style,
                     color,
                     ..
                 } => {
-                    if cp1252_len == 0 {
+                    if utf16_len == 0 && cp1252_len == 0 {
                         continue;
                     }
-                    let bytes = layout.text_cp1252(cp1252_offset, cp1252_len);
-                    let font = cache.lookup_font(style);
+                    let (font, is_tt) = cache.lookup_font(style);
                     let old_f = SelectObject(mem_dc, font);
                     SetTextColor(mem_dc, color);
-                    TextOutA(mem_dc, x - scroll_x, y - scroll_y, bytes.as_ptr(), bytes.len() as i32);
+                    if is_tt && utf16_len > 0 {
+                        let units = layout.text_utf16(utf16_offset, utf16_len);
+                        // Stay safely under Win98's ~8,192-char single TextOutW limit
+                        let mut cur_x = x - scroll_x;
+                        for chunk in units.chunks(4096) {
+                            TextOutW(mem_dc, cur_x, y - scroll_y, chunk.as_ptr(), chunk.len() as i32);
+                            if units.len() > 4096 {
+                                let mut csz = SIZE::default();
+                                GetTextExtentPoint32W(
+                                    mem_dc,
+                                    chunk.as_ptr(),
+                                    chunk.len() as i32,
+                                    &mut csz,
+                                );
+                                cur_x += csz.cx;
+                            }
+                        }
+                    } else if cp1252_len > 0 {
+                        let bytes = layout.text_cp1252(cp1252_offset, cp1252_len);
+                        TextOutA(mem_dc, x - scroll_x, y - scroll_y, bytes.as_ptr(), bytes.len() as i32);
+                    }
                     SelectObject(mem_dc, old_f);
                 }
                 DrawOp::Checkbox { x, y, size, checked } => {

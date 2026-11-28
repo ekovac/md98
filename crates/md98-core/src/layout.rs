@@ -150,9 +150,12 @@ pub enum DrawOp {
         y: i32,
         w: i32,
         h: i32,
-        /// Byte range in `DocumentLayout::cp1252_arena` (for zero-alloc Win32 `TextOutA`).
+        /// Byte range in `DocumentLayout::cp1252_arena` (for Win32 `TextOutA` raster-font fallback).
         cp1252_offset: usize,
         cp1252_len: usize,
+        /// Code-unit range in `DocumentLayout::utf16_arena` (for zero-alloc Win32 `TextOutW`).
+        utf16_offset: usize,
+        utf16_len: usize,
         /// Byte range in `DocumentLayout::utf8_arena` (for host inspection/tests).
         utf8_offset: usize,
         utf8_len: usize,
@@ -185,6 +188,7 @@ pub struct DocumentLayout {
     pub blocks: Vec<LayoutBlock>,
     pub ops: Vec<DrawOp>,
     pub cp1252_arena: Vec<u8>,
+    pub utf16_arena: Vec<u16>,
     pub utf8_arena: String,
     pub content_width: i32,
     pub content_height: i32,
@@ -197,6 +201,7 @@ impl DocumentLayout {
             blocks: Vec::with_capacity(128),
             ops: Vec::with_capacity(512),
             cp1252_arena: Vec::with_capacity(4096),
+            utf16_arena: Vec::with_capacity(4096),
             utf8_arena: String::with_capacity(4096),
             content_width: 0,
             content_height: 0,
@@ -209,6 +214,7 @@ impl DocumentLayout {
         self.blocks.clear();
         self.ops.clear();
         self.cp1252_arena.clear();
+        self.utf16_arena.clear();
         self.utf8_arena.clear();
         self.content_width = 0;
         self.content_height = 0;
@@ -221,6 +227,10 @@ impl DocumentLayout {
 
     pub fn text_cp1252(&self, offset: usize, len: usize) -> &[u8] {
         &self.cp1252_arena[offset..offset + len]
+    }
+
+    pub fn text_utf16(&self, offset: usize, len: usize) -> &[u16] {
+        &self.utf16_arena[offset..offset + len]
     }
 
     /// Map a source byte offset to preview Y.
@@ -249,7 +259,7 @@ impl DocumentLayout {
         self.source_len
     }
 
-    fn push_text(&mut self, s: &str) -> (usize, usize, usize, usize) {
+    fn push_text(&mut self, s: &str) -> (usize, usize, usize, usize, usize, usize) {
         let utf8_offset = self.utf8_arena.len();
         self.utf8_arena.push_str(s);
         let utf8_len = s.len();
@@ -258,7 +268,18 @@ impl DocumentLayout {
         utf8_to_cp1252_into(s, &mut self.cp1252_arena);
         let cp1252_len = self.cp1252_arena.len() - cp1252_offset;
 
-        (cp1252_offset, cp1252_len, utf8_offset, utf8_len)
+        let utf16_offset = self.utf16_arena.len();
+        self.utf16_arena.extend(s.encode_utf16());
+        let utf16_len = self.utf16_arena.len() - utf16_offset;
+
+        (
+            cp1252_offset,
+            cp1252_len,
+            utf16_offset,
+            utf16_len,
+            utf8_offset,
+            utf8_len,
+        )
     }
 }
 
@@ -427,7 +448,7 @@ pub fn layout_markdown_with_theme<M: TextMeasurer>(
             let m_style = FontStyle::default();
             let (mw, mh) = measurer.measure(&marker, m_style);
             let mx = (left - mw - 6).max(cfg.margin_x);
-            let (co, cl, uo, ul) = out.push_text(&marker);
+            let (co, cl, w16o, w16l, uo, ul) = out.push_text(&marker);
             out.ops.push(DrawOp::TextRun {
                 x: mx,
                 y: *y,
@@ -435,6 +456,8 @@ pub fn layout_markdown_with_theme<M: TextMeasurer>(
                 h: mh,
                 cp1252_offset: co,
                 cp1252_len: cl,
+                utf16_offset: w16o,
+                utf16_len: w16l,
                 utf8_offset: uo,
                 utf8_len: ul,
                 style: m_style,
@@ -812,7 +835,7 @@ pub fn layout_markdown_with_theme<M: TextMeasurer>(
                     for wl in &wrapped_lines {
                         if !wl.is_empty() {
                             let (tw, th) = measurer.measure(wl, code_style);
-                            let (co, cl, uo, ul) = out.push_text(wl);
+                            let (co, cl, w16o, w16l, uo, ul) = out.push_text(wl);
                             out.ops.push(DrawOp::TextRun {
                                 x: left + cfg.code_pad_x,
                                 y: cy,
@@ -820,6 +843,8 @@ pub fn layout_markdown_with_theme<M: TextMeasurer>(
                                 h: th,
                                 cp1252_offset: co,
                                 cp1252_len: cl,
+                                utf16_offset: w16o,
+                                utf16_len: w16l,
                                 utf8_offset: uo,
                                 utf8_len: ul,
                                 style: code_style,
@@ -1272,7 +1297,7 @@ fn wrap_and_emit_spans<M: TextMeasurer>(
                     color: theme.inline_code_bg,
                 });
             }
-            let (co, cl, uo, ul) = out.push_text(&combined);
+            let (co, cl, w16o, w16l, uo, ul) = out.push_text(&combined);
             out.ops.push(DrawOp::TextRun {
                 x,
                 y: ry,
@@ -1280,6 +1305,8 @@ fn wrap_and_emit_spans<M: TextMeasurer>(
                 h: run_h,
                 cp1252_offset: co,
                 cp1252_len: cl,
+                utf16_offset: w16o,
+                utf16_len: w16l,
                 utf8_offset: uo,
                 utf8_len: ul,
                 style: run_style,

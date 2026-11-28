@@ -6,7 +6,7 @@ A **GitHub-Flavored Markdown** editor and live previewer for *Windows 98 SE*, wr
 
 ## Features
 
-- [x] Native `RichEdit 2.0` editor (4 MB document limit, no 64 KB `EDIT` cap) with debounced double-buffered GDI preview
+- [x] Native `RichEdit 2.0` editor (4 MB limit, lossless UTF-16 `EM_STREAMIN`/`EM_STREAMOUT` streaming) + double-buffered GDI `TextOutW` preview (zero `unicows.dll`)
 - [x] GitHub-Flavored Markdown: headings, **bold**, *italic*, ~~strikethrough~~, `inline` & fenced code blocks, blockquotes, nested lists, task lists, two-pass tables, autolinks, and smart punctuation
 - [x] Split View, Editor Only, Preview Only, `Ctrl+P` Preview/Editor flip, and `F11` borderless Full Screen mode preserving cursor and scroll position
 - [x] Light & Dark themes (`View -> Dark Mode`), customizable Editor & Preview fonts (`ChooseFontA`), plus synced scrolling and draggable splitter
