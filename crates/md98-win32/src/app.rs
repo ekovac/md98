@@ -229,12 +229,26 @@ impl AppState {
         self.editor.scroll_to_line(self.saved_edit_first_line);
     }
 
+    fn apply_editor_margins(&self) {
+        let m = if self.fullscreen {
+            let ed_w = win32::client_size(self.editor.0).0;
+            let target_w = self.gdi.measure_editor_columns(self.prefs.wrap_width.columns()) + 16;
+            let centered = (ed_w - target_w) / 2;
+            centered.clamp(16, (ed_w / 3).max(16)) as u16
+        } else {
+            0
+        };
+        self.editor.set_margins(m, m);
+        win32::invalidate(self.editor.0, true);
+    }
+
     fn apply_editor_theme(&mut self) {
         let theme = self.current_theme();
         let prev = self.suppress_change;
         self.suppress_change = true;
         self.editor
             .apply_font_and_theme(&self.prefs.editor_font, theme.bg, theme.text);
+        self.apply_editor_margins();
         self.suppress_change = prev;
     }
 
@@ -369,6 +383,7 @@ impl AppState {
         self.prefs.wrap_width = width;
         self.sync_all_menu_checks();
         self.prefs.save();
+        self.apply_editor_margins();
         self.update_status_bar();
     }
 
@@ -795,6 +810,10 @@ impl AppState {
                     ShowWindow(self.hwnd_preview, SW_SHOW);
                 }
             }
+        }
+
+        if self.prefs.view_mode != ViewMode::PreviewOnly {
+            self.apply_editor_margins();
         }
 
         if self.prefs.view_mode != ViewMode::EditorOnly {

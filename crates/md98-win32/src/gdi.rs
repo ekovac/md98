@@ -334,6 +334,29 @@ impl GdiCache {
         }
     }
 
+    /// Measure the approximate pixel width of `cols` characters in the active editor font.
+    pub fn measure_editor_columns(&self, cols: usize) -> i32 {
+        let mut sz = SIZE { cx: 80, cy: 14 };
+        if !self.measure_dc.is_null() && !self.editor_font.is_null() {
+            unsafe {
+                let old = SelectObject(self.measure_dc, self.editor_font);
+                let mut fit: i32 = 0;
+                let sample = b"0123456789";
+                GetTextExtentExPointA(
+                    self.measure_dc,
+                    sample.as_ptr(),
+                    sample.len() as i32,
+                    32767,
+                    &mut fit,
+                    ptr::null_mut(),
+                    &mut sz,
+                );
+                SelectObject(self.measure_dc, old);
+            }
+        }
+        ((sz.cx.max(40) as i64 * cols as i64 + 9) / 10) as i32
+    }
+
     pub fn measure_text(&self, text: &str, style: FontStyle) -> (i32, i32) {
         let hfont = self.lookup_font(style);
         let mut scratch = self.measure_scratch.borrow_mut();

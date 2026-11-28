@@ -473,7 +473,6 @@ pub fn enter_fullscreen(
         }
         set_client_edge(editor.0, false);
         set_client_edge(hwnd_preview, false);
-        editor.set_margins(16, 16);
 
         let screen_w = GetSystemMetrics(SM_CXSCREEN).max(640);
         let screen_h = GetSystemMetrics(SM_CYSCREEN).max(480);
