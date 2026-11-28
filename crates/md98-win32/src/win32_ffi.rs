@@ -82,6 +82,9 @@ pub const WM_ERASEBKGND: UINT = 0x0014;
 pub const WM_SETCURSOR: UINT = 0x0020;
 pub const WM_SETFONT: UINT = 0x0030;
 pub const WM_NOTIFY: UINT = 0x004E;
+pub const WM_SETICON: UINT = 0x0080;
+pub const ICON_SMALL: WPARAM = 0;
+pub const ICON_BIG: WPARAM = 1;
 pub const WM_KEYDOWN: UINT = 0x0100;
 pub const WM_COMMAND: UINT = 0x0111;
 pub const WM_TIMER: UINT = 0x0113;
@@ -155,6 +158,8 @@ pub const SIF_ALL: UINT = SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS;
 pub const IDC_ARROW: *const u8 = 32512 as *const u8;
 pub const IDC_SIZEWE: *const u8 = 32644 as *const u8;
 pub const IDI_APPLICATION: *const u8 = 32512 as *const u8;
+pub const IMAGE_ICON: UINT = 1;
+pub const LR_DEFAULTCOLOR: UINT = 0x0000;
 
 // ShowWindow / SetWindowPos / Menus
 pub const SW_HIDE: i32 = 0;
@@ -551,6 +556,15 @@ extern "system" {
     pub fn DrawFrameControl(hdc: HDC, lprc: *mut RECT, uType: UINT, uState: UINT) -> BOOL;
     pub fn LoadCursorA(hInstance: HINSTANCE, lpCursorName: *const u8) -> HCURSOR;
     pub fn LoadIconA(hInstance: HINSTANCE, lpIconName: *const u8) -> HICON;
+    pub fn LoadImageA(
+        hInst: HINSTANCE,
+        name: *const u8,
+        typ: UINT,
+        cx: i32,
+        cy: i32,
+        fuLoad: UINT,
+    ) -> HANDLE;
+    pub fn DestroyIcon(hIcon: HICON) -> BOOL;
     pub fn SetCursor(hCursor: HCURSOR) -> HCURSOR;
     pub fn SetCapture(hwnd: HWND) -> HWND;
     pub fn ReleaseCapture() -> BOOL;

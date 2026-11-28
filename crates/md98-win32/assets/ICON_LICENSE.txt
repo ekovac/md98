@@ -1,0 +1,14 @@
+Application Icon Attribution & License
+======================================
+
+`md98.ico` is converted from the `accessories-text-editor` icon (16x16 and 32x32)
+from the GNOME Adwaita Legacy Icon Theme by the GNOME Project (https://www.gnome.org).
+
+Licensed under the terms of either:
+- Creative Commons Attribution-ShareAlike 3.0 Unported / US License (CC BY-SA 3.0)
+  https://creativecommons.org/licenses/by-sa/3.0/
+- GNU Lesser General Public License v3.0 (LGPL-3.0)
+
+Per the upstream COPYING notice:
+"When attributing the artwork, using 'GNOME Project' is enough.
+Please link to http://www.gnome.org where available."

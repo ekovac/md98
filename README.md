@@ -65,4 +65,6 @@ cargo test -p md98-core
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Code is licensed under the MIT License — see [LICENSE](LICENSE).
+
+Application icon (`crates/md98-win32/assets/md98.ico`) is adapted from the `accessories-text-editor` icon by the [GNOME Project](https://www.gnome.org) (Adwaita Legacy Icon Theme), licensed under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) / LGPL-3.0 — see [ICON_LICENSE.txt](crates/md98-win32/assets/ICON_LICENSE.txt).

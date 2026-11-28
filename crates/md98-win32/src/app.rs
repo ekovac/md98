@@ -1463,7 +1463,7 @@ pub fn run() {
 
         let hcursor_arrow = LoadCursorA(ptr::null_mut(), IDC_ARROW);
         let hcursor_sizewe = LoadCursorA(ptr::null_mut(), IDC_SIZEWE);
-        let hicon = LoadIconA(ptr::null_mut(), IDI_APPLICATION);
+        let app_icons = win32::AppIcons::load(hinst);
 
         let main_cls = b"MD98_MAIN\0";
         let wc_main = WNDCLASSA {
@@ -1472,7 +1472,7 @@ pub fn run() {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinst,
-            hIcon: hicon,
+            hIcon: app_icons.big,
             hCursor: hcursor_arrow,
             hbrBackground: (COLOR_BTNFACE + 1) as HBRUSH,
             lpszMenuName: ptr::null(),
@@ -1513,6 +1513,7 @@ pub fn run() {
         if hwnd_main.is_null() {
             return;
         }
+        app_icons.apply_to_window(hwnd_main);
 
         let hwnd_edit = CreateWindowExA(
             WS_EX_CLIENTEDGE,

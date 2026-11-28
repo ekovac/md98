@@ -533,6 +533,62 @@ pub fn destroy_menu(hmenu: HMENU) {
     }
 }
 
+/// Embedded application icons loaded from PE resource ID 1 (32x32 big + 16x16 small).
+pub struct AppIcons {
+    pub big: HICON,
+    pub small: HICON,
+    owned: bool,
+}
+
+impl AppIcons {
+    pub fn load(hinst: HINSTANCE) -> Self {
+        unsafe {
+            let big = LoadImageA(hinst, 1 as *const u8, IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR) as HICON;
+            let small = LoadImageA(hinst, 1 as *const u8, IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR) as HICON;
+            if !big.is_null() || !small.is_null() {
+                Self {
+                    big: if !big.is_null() { big } else { small },
+                    small: if !small.is_null() { small } else { big },
+                    owned: true,
+                }
+            } else {
+                let fallback = LoadIconA(ptr::null_mut(), IDI_APPLICATION);
+                Self {
+                    big: fallback,
+                    small: fallback,
+                    owned: false,
+                }
+            }
+        }
+    }
+
+    pub fn apply_to_window(&self, hwnd: HWND) {
+        unsafe {
+            if !self.big.is_null() {
+                SendMessageA(hwnd, WM_SETICON, ICON_BIG, self.big as LPARAM);
+            }
+            if !self.small.is_null() {
+                SendMessageA(hwnd, WM_SETICON, ICON_SMALL, self.small as LPARAM);
+            }
+        }
+    }
+}
+
+impl Drop for AppIcons {
+    fn drop(&mut self) {
+        if self.owned {
+            unsafe {
+                if !self.big.is_null() {
+                    DestroyIcon(self.big);
+                }
+                if !self.small.is_null() && self.small != self.big {
+                    DestroyIcon(self.small);
+                }
+            }
+        }
+    }
+}
+
 /// Safe wrapper around the `RichEdit 2.0` child window (`RICHED20.DLL`).
 #[derive(Clone, Copy)]
 pub struct RichEdit(pub HWND);
