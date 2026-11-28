@@ -5,11 +5,13 @@
 
 #![cfg(windows)]
 
+use crate::types::FontSpec;
 use crate::win32_ffi::*;
 use core::cell::RefCell;
 use core::ptr;
 use md98_core::{
-    rgb, utf8_to_cp1252_into, DocumentLayout, DrawOp, FontStyle, TextMeasurer, ThemePalette,
+    rgb, utf8_to_cp1252, utf8_to_cp1252_into, DocumentLayout, DrawOp, FontStyle, TextMeasurer,
+    ThemePalette,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -35,6 +37,9 @@ impl GdiStats {
 /// Pre-created & cached `HFONT`, `HBRUSH`, `HPEN` handles plus a reusable measurement `HDC`.
 pub struct GdiCache {
     pub editor_font: HFONT,
+    editor_spec: FontSpec,
+    preview_spec: FontSpec,
+    dpi_y: i32,
     fonts: Vec<(FontStyle, HFONT)>,
     brushes: Vec<(COLORREF, HBRUSH)>,
     pens: Vec<((COLORREF, i32), HPEN)>,
@@ -47,9 +52,15 @@ pub struct GdiCache {
 }
 
 impl GdiCache {
-    pub fn new() -> Self {
+    pub fn new(editor_spec: &FontSpec, preview_spec: &FontSpec) -> Self {
         let mut stats = GdiStats::default();
         let screen_dc = unsafe { GetDC(ptr::null_mut()) };
+        let dpi_y = if !screen_dc.is_null() {
+            let d = unsafe { GetDeviceCaps(screen_dc, LOGPIXELSY) };
+            if d > 0 { d } else { 96 }
+        } else {
+            96
+        };
         let measure_dc = unsafe { CreateCompatibleDC(screen_dc) };
         if !screen_dc.is_null() {
             unsafe { ReleaseDC(ptr::null_mut(), screen_dc) };
@@ -58,6 +69,9 @@ impl GdiCache {
 
         let mut cache = Self {
             editor_font: ptr::null_mut(),
+            editor_spec: editor_spec.clone(),
+            preview_spec: preview_spec.clone(),
+            dpi_y,
             fonts: Vec::with_capacity(32),
             brushes: Vec::with_capacity(24),
             pens: Vec::with_capacity(24),
@@ -69,7 +83,9 @@ impl GdiCache {
             stats,
         };
 
-        cache.editor_font = cache.create_font_raw("Courier New", -14, FW_NORMAL, false, false, false, true);
+        let ed_px = cache.pt_to_px(editor_spec.point_size);
+        cache.editor_font =
+            cache.create_font_raw(&editor_spec.face, -ed_px, FW_NORMAL, false, false, false, false);
         cache.white_brush = cache.create_brush(rgb(0xFF, 0xFF, 0xFF));
         cache.splitter_brush = cache.create_brush(rgb(0xC0, 0xC0, 0xC0));
         cache.dark_splitter_brush = cache.create_brush(rgb(0x3C, 0x3C, 0x3C));
@@ -98,7 +114,15 @@ impl GdiCache {
             }
         }
 
-        // Pre-populate standard fonts (body, headings H1-H6, bold/italic/strike/link/mono)
+        cache.prepopulate_preview_fonts();
+        cache
+    }
+
+    fn pt_to_px(&self, pt: u16) -> i32 {
+        unsafe { MulDiv(pt as i32, self.dpi_y, 72).max(8) }
+    }
+
+    fn prepopulate_preview_fonts(&mut self) {
         let presets = [
             FontStyle::default(),
             FontStyle { bold: true, ..FontStyle::default() },
@@ -116,10 +140,43 @@ impl GdiCache {
             FontStyle { heading: 6, bold: true, ..FontStyle::default() },
         ];
         for s in presets {
-            let _ = cache.get_or_create_font(s);
+            let _ = self.get_or_create_font(s);
         }
+    }
 
-        cache
+    /// Create a new editor `HFONT` and return the old handle so the caller can `WM_SETFONT`
+    /// BEFORE deleting the previous handle via `delete_font()`.
+    pub fn replace_editor_font(&mut self, spec: &FontSpec) -> HFONT {
+        self.editor_spec = spec.clone();
+        let px = self.pt_to_px(spec.point_size);
+        let new_font = self.create_font_raw(&spec.face, -px, FW_NORMAL, false, false, false, false);
+        let old = self.editor_font;
+        self.editor_font = new_font;
+        old
+    }
+
+    pub fn delete_font(&mut self, hfont: HFONT) {
+        if !hfont.is_null() {
+            unsafe {
+                DeleteObject(hfont);
+            }
+            self.stats.objects_deleted += 1;
+        }
+    }
+
+    /// Rebuild cached preview fonts for a new base face/size with zero GDI handle leaks.
+    pub fn set_preview_font(&mut self, spec: &FontSpec) {
+        for &(_, h) in &self.fonts {
+            if !h.is_null() {
+                unsafe {
+                    DeleteObject(h);
+                }
+                self.stats.objects_deleted += 1;
+            }
+        }
+        self.fonts.clear();
+        self.preview_spec = spec.clone();
+        self.prepopulate_preview_fonts();
     }
 
     fn create_font_raw(
@@ -147,7 +204,7 @@ impl GdiCache {
         } else {
             (DEFAULT_PITCH | FF_SWISS) as u8
         };
-        let bytes = face.as_bytes();
+        let bytes = utf8_to_cp1252(face);
         let n = bytes.len().min(31);
         lf.lfFaceName[..n].copy_from_slice(&bytes[..n]);
         let h = unsafe { CreateFontIndirectA(&lf) };
@@ -171,24 +228,29 @@ impl GdiCache {
                 return h;
             }
         }
+        let base_px = self.pt_to_px(self.preview_spec.point_size);
         let height = match style.heading {
-            1 => -24,
-            2 => -20,
-            3 => -17,
-            4 => -15,
-            5 => -14,
-            6 => -13,
-            _ if style.monospace => -13,
-            _ => -14,
+            1 => -(base_px * 170 / 100).max(base_px + 4),
+            2 => -(base_px * 143 / 100).max(base_px + 3),
+            3 => -(base_px * 122 / 100).max(base_px + 2),
+            4 => -(base_px * 108 / 100).max(base_px + 1),
+            5 => -base_px,
+            6 => -(base_px * 93 / 100).max(8),
+            _ if style.monospace => -(base_px - 1).max(8),
+            _ => -base_px,
         };
         let weight = if style.bold || style.heading > 0 {
             FW_BOLD
         } else {
             FW_NORMAL
         };
-        let face = if style.monospace { "Courier New" } else { "Arial" };
+        let face = if style.monospace {
+            String::from("Courier New")
+        } else {
+            self.preview_spec.face.clone()
+        };
         let h = self.create_font_raw(
-            face,
+            &face,
             height,
             weight,
             style.italic,

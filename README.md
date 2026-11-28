@@ -9,7 +9,7 @@ A **GitHub-Flavored Markdown** editor and live previewer for *Windows 98 SE*, wr
 - [x] Native `RichEdit 2.0` editor (4 MB document limit, no 64 KB `EDIT` cap) with debounced double-buffered GDI preview
 - [x] GitHub-Flavored Markdown: headings, **bold**, *italic*, ~~strikethrough~~, `inline` & fenced code blocks, blockquotes, nested lists, task lists, two-pass tables, autolinks, and smart punctuation
 - [x] Split View, Editor Only, Preview Only, `Ctrl+P` Preview/Editor flip, and `F11` borderless Full Screen mode preserving cursor and scroll position
-- [x] Light & Dark themes (`View -> Dark Mode`), plus synced scrolling and draggable splitter
+- [x] Light & Dark themes (`View -> Dark Mode`), customizable Editor & Preview fonts (`ChooseFontA`), plus synced scrolling and draggable splitter
 - [x] Markdown Reflow (`Ctrl+R`), Live Auto-Wrap, and Reflow on Save at `72`, `80`, or `100` columns
 - [x] Native Win98 Find (`Ctrl+F`), Find Next (`F3`), and Replace (`Ctrl+H`) dialogs
 - [x] Persistent preferences stored in `HKCU\Software\md98` and unsaved-changes confirmation prompts
@@ -39,7 +39,7 @@ A **GitHub-Flavored Markdown** editor and live previewer for *Windows 98 SE*, wr
 
 ## Preferences & CLI Options
 
-Preferences are saved automatically under `HKEY_CURRENT_USER\Software\md98` (`ViewMode`, `DarkMode`, `SyncScroll`, `WrapWidth`, `LiveWrap`, `ReflowOnSave`, and `SplitPos`).
+Preferences are saved automatically under `HKEY_CURRENT_USER\Software\md98` (`ViewMode`, `DarkMode`, `SyncScroll`, `WrapWidth`, `LiveWrap`, `ReflowOnSave`, `SplitPos`, `EditorFontFace`, `EditorFontSize`, `PreviewFontFace`, and `PreviewFontSize`).
 
 Command-line flags override stored preferences for the current session:
 

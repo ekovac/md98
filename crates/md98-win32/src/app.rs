@@ -6,8 +6,8 @@
 use crate::gdi::{paint_preview, GdiCache, ViewportBackBuffer, Win32Measurer};
 use crate::prefs::Prefs;
 use crate::types::{
-    ControlId, FindReplaceAction, MenuId, MessageIcon, SavePromptChoice, ScrollAction, ScrollBar,
-    TimerId, ViewMode, WrapWidth,
+    ControlId, FindReplaceAction, FontSpec, MenuId, MessageIcon, SavePromptChoice, ScrollAction,
+    ScrollBar, TimerId, ViewMode, WrapWidth,
 };
 use crate::win32::{self, RichEdit};
 use crate::win32_ffi::*;
@@ -33,6 +33,10 @@ struct CliOptions {
     wrap_width: Option<WrapWidth>,
     live_wrap: bool,
     reflow_on_save: bool,
+    editor_font: Option<String>,
+    editor_size: Option<u16>,
+    preview_font: Option<String>,
+    preview_size: Option<u16>,
 }
 
 fn parse_cli() -> CliOptions {
@@ -103,6 +107,22 @@ fn parse_cli() -> CliOptions {
             "--reflow-on-save" => {
                 opts.reflow_on_save = true;
                 i += 1;
+            }
+            "--editor-font" if i + 1 < tokens.len() => {
+                opts.editor_font = Some(tokens[i + 1].clone());
+                i += 2;
+            }
+            "--editor-size" if i + 1 < tokens.len() => {
+                opts.editor_size = tokens[i + 1].parse::<u16>().ok();
+                i += 2;
+            }
+            "--preview-font" if i + 1 < tokens.len() => {
+                opts.preview_font = Some(tokens[i + 1].clone());
+                i += 2;
+            }
+            "--preview-size" if i + 1 < tokens.len() => {
+                opts.preview_size = tokens[i + 1].parse::<u16>().ok();
+                i += 2;
             }
             arg if !arg.starts_with('-') && opts.fixture_path.is_none() => {
                 opts.fixture_path = Some(arg.to_string());
@@ -213,8 +233,43 @@ impl AppState {
         let theme = self.current_theme();
         let prev = self.suppress_change;
         self.suppress_change = true;
-        self.editor.apply_theme(theme.bg, theme.text);
+        self.editor
+            .apply_font_and_theme(&self.prefs.editor_font, theme.bg, theme.text);
         self.suppress_change = prev;
+    }
+
+    fn apply_editor_font(&mut self, spec: FontSpec) {
+        self.prefs.editor_font = spec;
+        let old = self.gdi.replace_editor_font(&self.prefs.editor_font);
+        self.editor.set_font(self.gdi.editor_font);
+        self.gdi.delete_font(old);
+        self.apply_editor_theme();
+        self.prefs.save();
+        self.update_status_bar();
+    }
+
+    fn apply_preview_font(&mut self, spec: FontSpec) {
+        self.prefs.preview_font = spec;
+        self.gdi.set_preview_font(&self.prefs.preview_font);
+        self.prefs.save();
+        self.relayout_preview_from_cached_utf8();
+    }
+
+    fn choose_editor_font(&mut self) {
+        if let Some(chosen) = win32::choose_font_dialog(self.hwnd_main, &self.prefs.editor_font) {
+            self.apply_editor_font(chosen);
+        }
+    }
+
+    fn choose_preview_font(&mut self) {
+        if let Some(chosen) = win32::choose_font_dialog(self.hwnd_main, &self.prefs.preview_font) {
+            self.apply_preview_font(chosen);
+        }
+    }
+
+    fn reset_default_fonts(&mut self) {
+        self.apply_editor_font(FontSpec::default_editor());
+        self.apply_preview_font(FontSpec::default_preview());
     }
 
     fn toggle_dark_mode(&mut self) {
@@ -992,6 +1047,9 @@ impl AppState {
             MenuId::ViewFullScreen => self.toggle_fullscreen(),
             MenuId::ViewDarkMode => self.toggle_dark_mode(),
             MenuId::ViewSyncScroll => self.toggle_sync_scroll(),
+            MenuId::ViewEditorFont => self.choose_editor_font(),
+            MenuId::ViewPreviewFont => self.choose_preview_font(),
+            MenuId::ViewResetFonts => self.reset_default_fonts(),
             MenuId::HelpAbout => win32::message_box_ok(
                 self.hwnd_main,
                 "About md98",
@@ -1032,7 +1090,7 @@ impl AppState {
         let cur_first_line = self.editor.first_visible_line();
         let p = &self.prefs;
         let report = format!(
-            "source_bytes={}\nblocks={}\ndraw_ops={}\ncontent_height={}\nlayout_ms={}\ndark_mode={}\nfullscreen={}\nview_mode={}\nsync_scroll={}\nwrap_width={}\nlive_wrap={}\nreflow_on_save={}\nsplit_pos={}\nreplace_count={}\nedit_sel_min={}\nedit_first_line={}\npreview_scroll_y={}\ngdi_live_initial={}\ngdi_live_final={}\ngdi_delta={}\ngdi_created={}\ngdi_deleted={}\ngdi_live_dcs={}\npaint_count={}\nbackbuffer_reallocs={}\nstress_edits={}\nsave_test_bytes={}\nmem_load={}\ntotal_phys={}\navail_phys={}\n",
+            "source_bytes={}\nblocks={}\ndraw_ops={}\ncontent_height={}\nlayout_ms={}\ndark_mode={}\nfullscreen={}\nview_mode={}\nsync_scroll={}\nwrap_width={}\nlive_wrap={}\nreflow_on_save={}\nsplit_pos={}\neditor_font={}\neditor_size={}\npreview_font={}\npreview_size={}\nreplace_count={}\nedit_sel_min={}\nedit_first_line={}\npreview_scroll_y={}\ngdi_live_initial={}\ngdi_live_final={}\ngdi_delta={}\ngdi_created={}\ngdi_deleted={}\ngdi_live_dcs={}\npaint_count={}\nbackbuffer_reallocs={}\nstress_edits={}\nsave_test_bytes={}\nmem_load={}\ntotal_phys={}\navail_phys={}\n",
             self.utf8_buf.len(),
             self.layout.blocks.len(),
             self.layout.ops.len(),
@@ -1046,6 +1104,10 @@ impl AppState {
             u8::from(p.live_wrap),
             u8::from(p.reflow_on_save),
             p.split_pos,
+            p.editor_font.face,
+            p.editor_font.point_size,
+            p.preview_font.face,
+            p.preview_font.point_size,
             self.replace_count,
             cr.cpMin,
             cur_first_line,
@@ -1484,10 +1546,6 @@ pub fn run() {
             ptr::null_mut(),
         );
 
-        let gdi = GdiCache::new();
-        let editor = RichEdit(hwnd_edit);
-        editor.configure(gdi.editor_font);
-
         let msg_find_replace = RegisterWindowMessageA(b"commdlg_FindReplace\0".as_ptr());
         let mut prefs = Prefs::load();
         if cli.dark_mode {
@@ -1502,6 +1560,26 @@ pub fn run() {
         if cli.reflow_on_save {
             prefs.reflow_on_save = true;
         }
+        if cli.editor_font.is_some() || cli.editor_size.is_some() {
+            let face = cli
+                .editor_font
+                .clone()
+                .unwrap_or_else(|| prefs.editor_font.face.clone());
+            let pt = cli.editor_size.unwrap_or(prefs.editor_font.point_size);
+            prefs.editor_font = FontSpec::new(face, pt);
+        }
+        if cli.preview_font.is_some() || cli.preview_size.is_some() {
+            let face = cli
+                .preview_font
+                .clone()
+                .unwrap_or_else(|| prefs.preview_font.face.clone());
+            let pt = cli.preview_size.unwrap_or(prefs.preview_font.point_size);
+            prefs.preview_font = FontSpec::new(face, pt);
+        }
+
+        let gdi = GdiCache::new(&prefs.editor_font, &prefs.preview_font);
+        let editor = RichEdit(hwnd_edit);
+        editor.configure(gdi.editor_font);
 
         let mut state = Box::new(AppState {
             hwnd_main,

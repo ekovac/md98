@@ -3,7 +3,7 @@
 
 #![cfg(windows)]
 
-use crate::types::{MenuId, MessageIcon, SavePromptChoice, ScrollBar, TimerId};
+use crate::types::{FontSpec, MenuId, MessageIcon, SavePromptChoice, ScrollBar, TimerId};
 use crate::win32_ffi::*;
 use core::ptr;
 use md98_core::{cp1252_to_utf8, normalize_to_crlf, normalize_to_lf, utf8_to_cp1252};
@@ -166,6 +166,45 @@ pub fn save_file_dialog(owner: HWND, initial_path: Option<&str>) -> Option<Strin
         Some(cp1252_to_utf8(&file_buf[..len]))
     } else {
         None
+    }
+}
+
+pub fn choose_font_dialog(owner: HWND, current: &FontSpec) -> Option<FontSpec> {
+    unsafe {
+        let hdc = GetDC(owner);
+        let dpi_y = if !hdc.is_null() {
+            let d = GetDeviceCaps(hdc, LOGPIXELSY);
+            ReleaseDC(owner, hdc);
+            if d > 0 { d } else { 96 }
+        } else {
+            96
+        };
+
+        let mut lf: LOGFONTA = core::mem::zeroed();
+        lf.lfHeight = -MulDiv(current.point_size as i32, dpi_y, 72);
+        lf.lfWeight = FW_NORMAL;
+        lf.lfCharSet = ANSI_CHARSET as u8;
+        let face_bytes = utf8_to_cp1252(&current.face);
+        let n = face_bytes.len().min(31);
+        lf.lfFaceName[..n].copy_from_slice(&face_bytes[..n]);
+
+        let mut cf: CHOOSEFONTA = core::mem::zeroed();
+        cf.lStructSize = core::mem::size_of::<CHOOSEFONTA>() as DWORD;
+        cf.hwndOwner = owner;
+        cf.lpLogFont = &mut lf;
+        cf.iPointSize = (current.point_size as i32) * 10;
+        cf.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_LIMITSIZE | CF_FORCEFONTEXIST;
+        cf.nSizeMin = FontSpec::MIN_PT as i32;
+        cf.nSizeMax = FontSpec::MAX_PT as i32;
+
+        if ChooseFontA(&mut cf) != 0 {
+            let len = lf.lfFaceName.iter().position(|&b| b == 0).unwrap_or(lf.lfFaceName.len());
+            let face = cp1252_to_utf8(&lf.lfFaceName[..len]);
+            let pt = ((cf.iPointSize + 5) / 10).clamp(FontSpec::MIN_PT as i32, FontSpec::MAX_PT as i32) as u16;
+            Some(FontSpec::new(face, pt))
+        } else {
+            None
+        }
     }
 }
 
@@ -369,6 +408,10 @@ pub fn build_main_menu() -> HMENU {
         append_menu_sep(view);
         append_menu_item(view, MenuId::ViewSyncScroll, b"Sync &Scroll\0", true);
         append_menu_item(view, MenuId::ViewDarkMode, b"&Dark Mode\0", false);
+        append_menu_sep(view);
+        append_menu_item(view, MenuId::ViewEditorFont, b"Editor F&ont...\0", false);
+        append_menu_item(view, MenuId::ViewPreviewFont, b"Preview Fo&nt...\0", false);
+        append_menu_item(view, MenuId::ViewResetFonts, b"&Reset Default Fonts\0", false);
         AppendMenuA(menu, MF_POPUP, view as usize, b"&View\0".as_ptr());
 
         let help = CreatePopupMenu();
@@ -667,21 +710,32 @@ impl RichEdit {
         normalize_to_lf(&decoded)
     }
 
-    /// Apply editor background and foreground colors while preserving caret, scroll, and dirty state.
-    pub fn apply_theme(self, bg: COLORREF, fg: COLORREF) {
+    pub fn set_font(self, font: HFONT) {
+        unsafe {
+            SendMessageA(self.0, WM_SETFONT, font as WPARAM, 1);
+        }
+    }
+
+    /// Apply editor font face/size and colors while preserving caret, scroll, and dirty state.
+    pub fn apply_font_and_theme(self, font: &FontSpec, bg: COLORREF, fg: COLORREF) {
         let was_modified = self.is_modified();
         let cr = self.get_selection();
         let first_line = self.first_visible_line();
 
         unsafe {
-            // Suppress EN_CHANGE notifications while applying purely visual theme formatting
+            // Suppress EN_CHANGE notifications while applying purely visual theme/font formatting
             SendMessageA(self.0, EM_SETEVENTMASK, 0, ENM_SCROLL | ENM_SELCHANGE);
             SendMessageA(self.0, EM_SETBKGNDCOLOR, 0, bg as LPARAM);
 
             let mut cf: CHARFORMATA = core::mem::zeroed();
             cf.cbSize = core::mem::size_of::<CHARFORMATA>() as UINT;
-            cf.dwMask = CFM_COLOR;
+            cf.dwMask = CFM_COLOR | CFM_FACE | CFM_SIZE;
             cf.crTextColor = fg;
+            cf.yHeight = (font.point_size as i32) * 20; // twips (1 pt = 20 twips)
+            cf.bCharSet = ANSI_CHARSET as u8;
+            let face_bytes = utf8_to_cp1252(&font.face);
+            let n = face_bytes.len().min(31);
+            cf.szFaceName[..n].copy_from_slice(&face_bytes[..n]);
             SendMessageA(self.0, EM_SETCHARFORMAT, SCF_ALL, &cf as *const _ as LPARAM);
             SendMessageA(self.0, EM_SETCHARFORMAT, SCF_DEFAULT, &cf as *const _ as LPARAM);
         }

@@ -49,6 +49,9 @@ pub enum MenuId {
     ViewDarkMode = 2205,
     ViewTogglePreviewEditor = 2206,
     ViewFullScreen = 2207,
+    ViewEditorFont = 2208,
+    ViewPreviewFont = 2209,
+    ViewResetFonts = 2210,
 
     HelpAbout = 2301,
 }
@@ -82,6 +85,9 @@ impl MenuId {
             2205 => Some(Self::ViewDarkMode),
             2206 => Some(Self::ViewTogglePreviewEditor),
             2207 => Some(Self::ViewFullScreen),
+            2208 => Some(Self::ViewEditorFont),
+            2209 => Some(Self::ViewPreviewFont),
+            2210 => Some(Self::ViewResetFonts),
             2301 => Some(Self::HelpAbout),
             _ => None,
         }
@@ -236,6 +242,46 @@ impl FindReplaceAction {
             Self::ReplaceAll
         } else {
             Self::None
+        }
+    }
+}
+
+/// User-selectable font face + point size (6..=48 pt) for editor or preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontSpec {
+    pub face: String,
+    pub point_size: u16,
+}
+
+impl FontSpec {
+    pub const MIN_PT: u16 = 6;
+    pub const MAX_PT: u16 = 48;
+
+    pub fn new(face: impl Into<String>, point_size: u16) -> Self {
+        let mut f = face.into();
+        if f.is_empty() {
+            f.push_str("Arial");
+        }
+        if f.len() > 31 {
+            f.truncate(31);
+        }
+        Self {
+            face: f,
+            point_size: point_size.clamp(Self::MIN_PT, Self::MAX_PT),
+        }
+    }
+
+    pub fn default_editor() -> Self {
+        Self {
+            face: String::from("Courier New"),
+            point_size: 10,
+        }
+    }
+
+    pub fn default_preview() -> Self {
+        Self {
+            face: String::from("Arial"),
+            point_size: 10,
         }
     }
 }

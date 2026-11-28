@@ -2,9 +2,11 @@
 
 #![cfg(windows)]
 
-use crate::types::{ViewMode, WrapWidth};
+use crate::types::{FontSpec, ViewMode, WrapWidth};
+use crate::win32::cstr;
 use crate::win32_ffi::*;
 use core::ptr;
+use md98_core::cp1252_to_utf8;
 
 const REG_SUBKEY: &[u8] = b"Software\\md98\0";
 
@@ -79,6 +81,44 @@ impl RegKey {
             );
         }
     }
+
+    fn read_string(&self, name: &[u8]) -> Option<String> {
+        let mut reg_type: DWORD = 0;
+        let mut buf = [0u8; 64];
+        let mut sz: DWORD = buf.len() as DWORD;
+        let status = unsafe {
+            RegQueryValueExA(
+                self.0,
+                name.as_ptr(),
+                ptr::null_mut(),
+                &mut reg_type,
+                buf.as_mut_ptr(),
+                &mut sz,
+            )
+        };
+        if status == ERROR_SUCCESS && reg_type == REG_SZ && sz > 0 {
+            let slice = &buf[..(sz as usize).min(buf.len())];
+            let len = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+            if len > 0 {
+                return Some(cp1252_to_utf8(&slice[..len]));
+            }
+        }
+        None
+    }
+
+    fn write_string(&self, name: &[u8], val: &str) {
+        let bytes = cstr(val);
+        unsafe {
+            let _ = RegSetValueExA(
+                self.0,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                bytes.as_ptr(),
+                bytes.len() as DWORD,
+            );
+        }
+    }
 }
 
 impl Drop for RegKey {
@@ -91,7 +131,7 @@ impl Drop for RegKey {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Prefs {
     pub view_mode: ViewMode,
     pub dark_mode: bool,
@@ -100,6 +140,8 @@ pub struct Prefs {
     pub live_wrap: bool,
     pub reflow_on_save: bool,
     pub split_pos: i32,
+    pub editor_font: FontSpec,
+    pub preview_font: FontSpec,
 }
 
 impl Default for Prefs {
@@ -112,6 +154,8 @@ impl Default for Prefs {
             live_wrap: false,
             reflow_on_save: false,
             split_pos: 360,
+            editor_font: FontSpec::default_editor(),
+            preview_font: FontSpec::default_preview(),
         }
     }
 }
@@ -145,6 +189,24 @@ impl Prefs {
                 prefs.split_pos = v as i32;
             }
         }
+        if let Some(face) = key.read_string(b"EditorFontFace\0") {
+            let pt = key
+                .read_dword(b"EditorFontSize\0")
+                .map(|v| v as u16)
+                .unwrap_or(prefs.editor_font.point_size);
+            prefs.editor_font = FontSpec::new(face, pt);
+        } else if let Some(pt) = key.read_dword(b"EditorFontSize\0") {
+            prefs.editor_font = FontSpec::new(prefs.editor_font.face.clone(), pt as u16);
+        }
+        if let Some(face) = key.read_string(b"PreviewFontFace\0") {
+            let pt = key
+                .read_dword(b"PreviewFontSize\0")
+                .map(|v| v as u16)
+                .unwrap_or(prefs.preview_font.point_size);
+            prefs.preview_font = FontSpec::new(face, pt);
+        } else if let Some(pt) = key.read_dword(b"PreviewFontSize\0") {
+            prefs.preview_font = FontSpec::new(prefs.preview_font.face.clone(), pt as u16);
+        }
         prefs
     }
 
@@ -161,5 +223,9 @@ impl Prefs {
         if self.split_pos > 0 {
             key.write_dword(b"SplitPos\0", self.split_pos as DWORD);
         }
+        key.write_string(b"EditorFontFace\0", &self.editor_font.face);
+        key.write_dword(b"EditorFontSize\0", self.editor_font.point_size as DWORD);
+        key.write_string(b"PreviewFontFace\0", &self.preview_font.face);
+        key.write_dword(b"PreviewFontSize\0", self.preview_font.point_size as DWORD);
     }
 }

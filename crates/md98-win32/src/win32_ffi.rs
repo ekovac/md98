@@ -120,6 +120,8 @@ pub const EM_SETCHARFORMAT: UINT = WM_USER + 68;
 pub const EM_SETEVENTMASK: UINT = WM_USER + 69;
 pub const SCF_DEFAULT: WPARAM = 0x0000;
 pub const SCF_ALL: WPARAM = 0x0004;
+pub const CFM_FACE: DWORD = 0x2000_0000;
+pub const CFM_SIZE: DWORD = 0x8000_0000;
 pub const CFM_COLOR: DWORD = 0x4000_0000;
 pub const ENM_CHANGE: LPARAM = 0x0000_0001;
 pub const ENM_SCROLL: LPARAM = 0x0000_0004;
@@ -208,6 +210,7 @@ pub const FF_SWISS: DWORD = 32;
 pub const DFC_BUTTON: UINT = 4;
 pub const DFCS_BUTTONCHECK: UINT = 0x0000;
 pub const DFCS_CHECKED: UINT = 0x0400;
+pub const LOGPIXELSY: i32 = 90;
 
 // File / Common Dialog constants
 pub const INVALID_HANDLE_VALUE: HANDLE = (-1isize) as HANDLE;
@@ -232,11 +235,18 @@ pub const FR_REPLACE: DWORD = 0x0000_0010;
 pub const FR_REPLACEALL: DWORD = 0x0000_0020;
 pub const FR_DIALOGTERM: DWORD = 0x0000_0040;
 
+// ChooseFont common dialog flags
+pub const CF_SCREENFONTS: DWORD = 0x0000_0001;
+pub const CF_INITTOLOGFONTSTRUCT: DWORD = 0x0000_0040;
+pub const CF_LIMITSIZE: DWORD = 0x0000_2000;
+pub const CF_FORCEFONTEXIST: DWORD = 0x0001_0000;
+
 // Registry constants (stock Win98 SE ADVAPI32.DLL)
 pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001u32 as usize as HKEY;
 pub const KEY_READ: DWORD = 0x0002_0019;
 pub const KEY_WRITE: DWORD = 0x0002_0006;
 pub const REG_OPTION_NON_VOLATILE: DWORD = 0;
+pub const REG_SZ: DWORD = 1;
 pub const REG_DWORD: DWORD = 4;
 pub const ERROR_SUCCESS: LSTATUS = 0;
 
@@ -422,6 +432,27 @@ pub struct FINDREPLACEA {
     pub lpTemplateName: *const u8,
 }
 
+/// Win98 SE-compatible `CHOOSEFONTA` (60 bytes on 32-bit x86).
+#[repr(C)]
+pub struct CHOOSEFONTA {
+    pub lStructSize: DWORD,
+    pub hwndOwner: HWND,
+    pub hDC: HDC,
+    pub lpLogFont: *mut LOGFONTA,
+    pub iPointSize: i32,
+    pub Flags: DWORD,
+    pub rgbColors: COLORREF,
+    pub lCustData: LPARAM,
+    pub lpfnHook: *mut c_void,
+    pub lpTemplateName: *const u8,
+    pub hInstance: HINSTANCE,
+    pub lpszStyle: *mut u8,
+    pub nFontType: WORD,
+    pub _pad: WORD,
+    pub nSizeMin: i32,
+    pub nSizeMax: i32,
+}
+
 #[repr(C)]
 pub struct MEMORYSTATUS {
     pub dwLength: DWORD,
@@ -467,6 +498,7 @@ extern "system" {
     ) -> BOOL;
     pub fn CloseHandle(hObject: HANDLE) -> BOOL;
     pub fn GlobalMemoryStatus(lpBuffer: *mut MEMORYSTATUS);
+    pub fn MulDiv(nNumber: i32, nNumerator: i32, nDenominator: i32) -> i32;
 }
 
 #[link(name = "user32")]
@@ -579,6 +611,7 @@ extern "system" {
     pub fn MoveToEx(hdc: HDC, x: i32, y: i32, lppt: *mut POINT) -> BOOL;
     pub fn LineTo(hdc: HDC, x: i32, y: i32) -> BOOL;
     pub fn Rectangle(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32) -> BOOL;
+    pub fn GetDeviceCaps(hdc: HDC, index: i32) -> i32;
 }
 
 #[link(name = "comdlg32")]
@@ -587,6 +620,7 @@ extern "system" {
     pub fn GetSaveFileNameA(lpofn: *mut OPENFILENAMEA) -> BOOL;
     pub fn FindTextA(lpfr: *mut FINDREPLACEA) -> HWND;
     pub fn ReplaceTextA(lpfr: *mut FINDREPLACEA) -> HWND;
+    pub fn ChooseFontA(lpcf: *mut CHOOSEFONTA) -> BOOL;
 }
 
 #[link(name = "comctl32")]
