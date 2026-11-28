@@ -29,6 +29,7 @@ struct CliOptions {
     stress_edits: u32,
     dump_metrics: bool,
     dark_mode: bool,
+    fullscreen: bool,
     wrap_width: Option<WrapWidth>,
     live_wrap: bool,
     reflow_on_save: bool,
@@ -87,6 +88,10 @@ fn parse_cli() -> CliOptions {
                 opts.dark_mode = true;
                 i += 1;
             }
+            "--fullscreen" => {
+                opts.fullscreen = true;
+                i += 1;
+            }
             "--wrap-width" if i + 1 < tokens.len() => {
                 opts.wrap_width = tokens[i + 1].parse::<u32>().ok().and_then(WrapWidth::from_u32);
                 i += 2;
@@ -129,6 +134,8 @@ struct AppState {
 
     // User preferences (persisted in HKCU\Software\md98)
     prefs: Prefs,
+    fullscreen: bool,
+    saved_window: Option<win32::SavedWindowState>,
 
     gdi: GdiCache,
     backbuf: ViewportBackBuffer,
@@ -180,6 +187,7 @@ impl AppState {
         win32::check_menu_item(self.hmenu, MenuId::ViewPreview, p.view_mode == ViewMode::PreviewOnly);
         win32::check_menu_item(self.hmenu, MenuId::ViewSyncScroll, p.sync_scroll);
         win32::check_menu_item(self.hmenu, MenuId::ViewDarkMode, p.dark_mode);
+        win32::check_menu_item(self.hmenu, MenuId::ViewFullScreen, self.fullscreen);
         win32::check_menu_item(self.hmenu, MenuId::EditWrap72, p.wrap_width == WrapWidth::Cols72);
         win32::check_menu_item(self.hmenu, MenuId::EditWrap80, p.wrap_width == WrapWidth::Cols80);
         win32::check_menu_item(self.hmenu, MenuId::EditWrap100, p.wrap_width == WrapWidth::Cols100);
@@ -257,12 +265,49 @@ impl AppState {
         }
     }
 
-    fn toggle_preview_editor_f11(&mut self) {
+    fn toggle_preview_editor(&mut self) {
         if self.prefs.view_mode == ViewMode::PreviewOnly {
             self.set_view_mode(ViewMode::EditorOnly);
         } else {
             self.set_view_mode(ViewMode::PreviewOnly);
         }
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        if self.prefs.view_mode != ViewMode::PreviewOnly {
+            self.save_editor_cursor_and_scroll();
+        }
+        if !self.fullscreen {
+            let saved = win32::enter_fullscreen(
+                self.hwnd_main,
+                self.editor,
+                self.hwnd_preview,
+                self.hwnd_status,
+            );
+            self.saved_window = Some(saved);
+            self.fullscreen = true;
+        } else {
+            if let Some(saved) = self.saved_window.take() {
+                win32::exit_fullscreen(
+                    self.hwnd_main,
+                    self.editor,
+                    self.hwnd_preview,
+                    self.hwnd_status,
+                    self.hmenu,
+                    &saved,
+                );
+            }
+            self.fullscreen = false;
+        }
+        win32::check_menu_item(self.hmenu, MenuId::ViewFullScreen, self.fullscreen);
+        self.layout_children();
+        if self.prefs.view_mode != ViewMode::PreviewOnly {
+            self.restore_editor_cursor_and_scroll();
+            win32::set_focus(self.editor.0);
+        } else {
+            win32::set_focus(self.hwnd_preview);
+        }
+        win32::invalidate(self.hwnd_main, true);
     }
 
     fn set_wrap_width(&mut self, width: WrapWidth) {
@@ -639,7 +684,7 @@ impl AppState {
         let (total_w, total_h) = win32::client_size(self.hwnd_main);
 
         let mut status_h = 0;
-        if !self.hwnd_status.is_null() {
+        if !self.fullscreen && !self.hwnd_status.is_null() {
             unsafe {
                 SendMessageA(self.hwnd_status, WM_SIZE, 0, 0);
             }
@@ -943,7 +988,8 @@ impl AppState {
             MenuId::ViewSplit => self.set_view_mode(ViewMode::Split),
             MenuId::ViewEditor => self.set_view_mode(ViewMode::EditorOnly),
             MenuId::ViewPreview => self.set_view_mode(ViewMode::PreviewOnly),
-            MenuId::ViewToggleF11 => self.toggle_preview_editor_f11(),
+            MenuId::ViewTogglePreviewEditor => self.toggle_preview_editor(),
+            MenuId::ViewFullScreen => self.toggle_fullscreen(),
             MenuId::ViewDarkMode => self.toggle_dark_mode(),
             MenuId::ViewSyncScroll => self.toggle_sync_scroll(),
             MenuId::HelpAbout => win32::message_box_ok(
@@ -986,13 +1032,14 @@ impl AppState {
         let cur_first_line = self.editor.first_visible_line();
         let p = &self.prefs;
         let report = format!(
-            "source_bytes={}\nblocks={}\ndraw_ops={}\ncontent_height={}\nlayout_ms={}\ndark_mode={}\nview_mode={}\nsync_scroll={}\nwrap_width={}\nlive_wrap={}\nreflow_on_save={}\nsplit_pos={}\nreplace_count={}\nedit_sel_min={}\nedit_first_line={}\npreview_scroll_y={}\ngdi_live_initial={}\ngdi_live_final={}\ngdi_delta={}\ngdi_created={}\ngdi_deleted={}\ngdi_live_dcs={}\npaint_count={}\nbackbuffer_reallocs={}\nstress_edits={}\nsave_test_bytes={}\nmem_load={}\ntotal_phys={}\navail_phys={}\n",
+            "source_bytes={}\nblocks={}\ndraw_ops={}\ncontent_height={}\nlayout_ms={}\ndark_mode={}\nfullscreen={}\nview_mode={}\nsync_scroll={}\nwrap_width={}\nlive_wrap={}\nreflow_on_save={}\nsplit_pos={}\nreplace_count={}\nedit_sel_min={}\nedit_first_line={}\npreview_scroll_y={}\ngdi_live_initial={}\ngdi_live_final={}\ngdi_delta={}\ngdi_created={}\ngdi_deleted={}\ngdi_live_dcs={}\npaint_count={}\nbackbuffer_reallocs={}\nstress_edits={}\nsave_test_bytes={}\nmem_load={}\ntotal_phys={}\navail_phys={}\n",
             self.utf8_buf.len(),
             self.layout.blocks.len(),
             self.layout.ops.len(),
             self.layout.content_height,
             self.last_layout_ms,
             u8::from(p.dark_mode),
+            u8::from(self.fullscreen),
             p.view_mode.as_str(),
             u8::from(p.sync_scroll),
             p.wrap_width.columns(),
@@ -1285,6 +1332,10 @@ unsafe extern "system" fn main_wnd_proc(
             0
         }
         WM_DESTROY => {
+            if st.fullscreen {
+                win32::destroy_menu(st.hmenu);
+                st.hmenu = ptr::null_mut();
+            }
             st.backbuf.destroy(&mut st.gdi.stats);
             PostQuitMessage(0);
             0
@@ -1295,7 +1346,7 @@ unsafe extern "system" fn main_wnd_proc(
 
 fn shortcut_for_keydown(wparam: WPARAM) -> Option<MenuId> {
     if wparam == VK_F11 {
-        return Some(MenuId::ViewToggleF11);
+        return Some(MenuId::ViewFullScreen);
     }
     if wparam == VK_F3 {
         return Some(MenuId::EditFindNext);
@@ -1309,6 +1360,7 @@ fn shortcut_for_keydown(wparam: WPARAM) -> Option<MenuId> {
             b'F' => Some(MenuId::EditFind),
             b'H' => Some(MenuId::EditReplace),
             b'R' => Some(MenuId::EditReflow),
+            b'P' => Some(MenuId::ViewTogglePreviewEditor),
             _ => None,
         };
     }
@@ -1467,6 +1519,8 @@ pub fn run() {
             replace_buf: [0u8; 256],
             find_flags: FR_DOWN,
             prefs,
+            fullscreen: false,
+            saved_window: None,
             gdi,
             backbuf: ViewportBackBuffer::new(),
             layout: DocumentLayout::new(),
@@ -1509,6 +1563,10 @@ pub fn run() {
                 "# Welcome to md98\n\nType **GitHub Flavored Markdown** on the left to preview live on *Windows 98 SE*.\n\n- [x] Native Win32 `RichEdit 2.0`\n- [x] Double-buffered GDI preview\n",
                 None,
             );
+        }
+
+        if state.cli.fullscreen {
+            state.toggle_fullscreen();
         }
 
         UpdateWindow(hwnd_main);

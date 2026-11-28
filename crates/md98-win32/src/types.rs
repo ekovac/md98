@@ -47,7 +47,8 @@ pub enum MenuId {
     ViewPreview = 2203,
     ViewSyncScroll = 2204,
     ViewDarkMode = 2205,
-    ViewToggleF11 = 2206,
+    ViewTogglePreviewEditor = 2206,
+    ViewFullScreen = 2207,
 
     HelpAbout = 2301,
 }
@@ -79,7 +80,8 @@ impl MenuId {
             2203 => Some(Self::ViewPreview),
             2204 => Some(Self::ViewSyncScroll),
             2205 => Some(Self::ViewDarkMode),
-            2206 => Some(Self::ViewToggleF11),
+            2206 => Some(Self::ViewTogglePreviewEditor),
+            2207 => Some(Self::ViewFullScreen),
             2301 => Some(Self::HelpAbout),
             _ => None,
         }

@@ -8,7 +8,7 @@ A **GitHub-Flavored Markdown** editor and live previewer for *Windows 98 SE*, wr
 
 - [x] Native `RichEdit 2.0` editor (4 MB document limit, no 64 KB `EDIT` cap) with debounced double-buffered GDI preview
 - [x] GitHub-Flavored Markdown: headings, **bold**, *italic*, ~~strikethrough~~, `inline` & fenced code blocks, blockquotes, nested lists, task lists, two-pass tables, autolinks, and smart punctuation
-- [x] Split View, Editor Only, Preview Only, and `F11` Preview/Editor toggle preserving cursor and scroll position
+- [x] Split View, Editor Only, Preview Only, `Ctrl+P` Preview/Editor flip, and `F11` borderless Full Screen mode preserving cursor and scroll position
 - [x] Light & Dark themes (`View -> Dark Mode`), plus synced scrolling and draggable splitter
 - [x] Markdown Reflow (`Ctrl+R`), Live Auto-Wrap, and Reflow on Save at `72`, `80`, or `100` columns
 - [x] Native Win98 Find (`Ctrl+F`), Find Next (`F3`), and Replace (`Ctrl+H`) dialogs
@@ -34,7 +34,8 @@ A **GitHub-Flavored Markdown** editor and live previewer for *Windows 98 SE*, wr
 | `Ctrl+Z` / `X` / `C` / `V` / `A` | Undo / Cut / Copy / Paste / Select All |
 | `Ctrl+F` / `F3` / `Ctrl+H` | Find / Find Next / Replace |
 | `Ctrl+R` | Reflow selection or document to configured column width |
-| `F11` | Toggle between Preview Only and Editor Only |
+| `Ctrl+P` | Toggle between Preview Only and Editor Only |
+| `F11` | Toggle Full Screen (low-distraction borderless mode) |
 
 ## Preferences & CLI Options
 
@@ -43,7 +44,7 @@ Preferences are saved automatically under `HKEY_CURRENT_USER\Software\md98` (`Vi
 Command-line flags override stored preferences for the current session:
 
 ```text
-md98.exe [file.md] [--dark-mode] [--wrap-width 72|80|100] [--live-wrap] [--reflow-on-save]
+md98.exe [file.md] [--dark-mode] [--fullscreen] [--wrap-width 72|80|100] [--live-wrap] [--reflow-on-save]
 ```
 
 ## Architecture

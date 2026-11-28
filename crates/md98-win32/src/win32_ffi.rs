@@ -36,6 +36,7 @@ pub type WNDPROC = unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM) -> LRES
 
 // Window styles
 pub const WS_OVERLAPPEDWINDOW: DWORD = 0x00CF_0000;
+pub const WS_POPUP: DWORD = 0x8000_0000;
 pub const WS_CHILD: DWORD = 0x4000_0000;
 pub const WS_VISIBLE: DWORD = 0x1000_0000;
 pub const WS_VSCROLL: DWORD = 0x0020_0000;
@@ -102,6 +103,9 @@ pub const EM_GETMODIFY: UINT = 0x00B8;
 pub const EM_SETMODIFY: UINT = 0x00B9;
 pub const EM_REPLACESEL: UINT = 0x00C2;
 pub const EM_UNDO: UINT = 0x00C7;
+pub const EM_SETMARGINS: UINT = 0x00D3;
+pub const EC_LEFTMARGIN: WPARAM = 0x0001;
+pub const EC_RIGHTMARGIN: WPARAM = 0x0002;
 pub const WM_CUT: UINT = 0x0300;
 pub const WM_COPY: UINT = 0x0301;
 pub const WM_PASTE: UINT = 0x0302;
@@ -151,10 +155,22 @@ pub const IDC_SIZEWE: *const u8 = 32644 as *const u8;
 pub const IDI_APPLICATION: *const u8 = 32512 as *const u8;
 
 // ShowWindow / SetWindowPos / Menus
+pub const SW_HIDE: i32 = 0;
 pub const SW_SHOW: i32 = 5;
 pub const SW_MAXIMIZE: i32 = 3;
 pub const CW_USEDEFAULT: i32 = 0x8000_0000u32 as i32;
+pub const GWL_STYLE: i32 = -16;
+pub const GWL_EXSTYLE: i32 = -20;
 pub const GWL_USERDATA: i32 = -21;
+pub const SM_CXSCREEN: i32 = 0;
+pub const SM_CYSCREEN: i32 = 1;
+pub const HWND_TOP: HWND = 0 as HWND;
+pub const SWP_NOSIZE: UINT = 0x0001;
+pub const SWP_NOMOVE: UINT = 0x0002;
+pub const SWP_NOZORDER: UINT = 0x0004;
+pub const SWP_FRAMECHANGED: UINT = 0x0020;
+pub const SWP_SHOWWINDOW: UINT = 0x0040;
+pub const SWP_NOOWNERZORDER: UINT = 0x0200;
 pub const COLOR_BTNFACE: i32 = 15;
 pub const COLOR_WINDOW: i32 = 5;
 pub const MF_STRING: UINT = 0x0000;
@@ -254,6 +270,17 @@ pub struct RECT {
 pub struct SIZE {
     pub cx: i32,
     pub cy: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct WINDOWPLACEMENT {
+    pub length: UINT,
+    pub flags: UINT,
+    pub showCmd: UINT,
+    pub ptMinPosition: POINT,
+    pub ptMaxPosition: POINT,
+    pub rcNormalPosition: RECT,
 }
 
 #[repr(C)]
@@ -471,6 +498,18 @@ extern "system" {
     pub fn SendMessageA(hwnd: HWND, msg: UINT, wParam: WPARAM, lParam: LPARAM) -> LRESULT;
     pub fn GetClientRect(hwnd: HWND, lpRect: *mut RECT) -> BOOL;
     pub fn MoveWindow(hwnd: HWND, x: i32, y: i32, nWidth: i32, nHeight: i32, bRepaint: BOOL) -> BOOL;
+    pub fn SetWindowPos(
+        hwnd: HWND,
+        hWndInsertAfter: HWND,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        uFlags: UINT,
+    ) -> BOOL;
+    pub fn GetWindowPlacement(hwnd: HWND, lpwndpl: *mut WINDOWPLACEMENT) -> BOOL;
+    pub fn SetWindowPlacement(hwnd: HWND, lpwndpl: *const WINDOWPLACEMENT) -> BOOL;
+    pub fn GetSystemMetrics(nIndex: i32) -> i32;
     pub fn InvalidateRect(hwnd: HWND, lpRect: *const RECT, bErase: BOOL) -> BOOL;
     pub fn BeginPaint(hwnd: HWND, lpPaint: *mut PAINTSTRUCT) -> HDC;
     pub fn EndPaint(hwnd: HWND, lpPaint: *const PAINTSTRUCT) -> BOOL;
@@ -494,6 +533,7 @@ extern "system" {
     pub fn CreatePopupMenu() -> HMENU;
     pub fn AppendMenuA(hMenu: HMENU, uFlags: UINT, uIDNewItem: usize, lpNewItem: *const u8) -> BOOL;
     pub fn SetMenu(hwnd: HWND, hMenu: HMENU) -> BOOL;
+    pub fn DestroyMenu(hMenu: HMENU) -> BOOL;
     pub fn CheckMenuItem(hMenu: HMENU, uIDCheckItem: UINT, uCheck: UINT) -> DWORD;
     pub fn MessageBoxA(hwnd: HWND, lpText: *const u8, lpCaption: *const u8, uType: UINT) -> i32;
     pub fn SetFocus(hwnd: HWND) -> HWND;

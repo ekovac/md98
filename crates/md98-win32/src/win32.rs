@@ -359,7 +359,13 @@ pub fn build_main_menu() -> HMENU {
         append_menu_item(view, MenuId::ViewSplit, b"&Split View\0", true);
         append_menu_item(view, MenuId::ViewEditor, b"&Editor Only\0", false);
         append_menu_item(view, MenuId::ViewPreview, b"&Preview Only\0", false);
-        append_menu_item(view, MenuId::ViewToggleF11, b"&Toggle Preview/Editor\tF11\0", false);
+        append_menu_item(
+            view,
+            MenuId::ViewTogglePreviewEditor,
+            b"&Toggle Preview/Editor\tCtrl+P\0",
+            false,
+        );
+        append_menu_item(view, MenuId::ViewFullScreen, b"&Full Screen\tF11\0", false);
         append_menu_sep(view);
         append_menu_item(view, MenuId::ViewSyncScroll, b"Sync &Scroll\0", true);
         append_menu_item(view, MenuId::ViewDarkMode, b"&Dark Mode\0", false);
@@ -370,6 +376,118 @@ pub fn build_main_menu() -> HMENU {
         AppendMenuA(menu, MF_POPUP, help as usize, b"&Help\0".as_ptr());
 
         menu
+    }
+}
+
+/// Saved windowed-mode style & placement restored when leaving Full Screen (`F11`).
+#[derive(Clone, Copy)]
+pub struct SavedWindowState {
+    pub style: isize,
+    pub placement: WINDOWPLACEMENT,
+}
+
+fn set_client_edge(hwnd: HWND, enabled: bool) {
+    unsafe {
+        let ex = GetWindowLongA(hwnd, GWL_EXSTYLE);
+        let new_ex = if enabled {
+            ex | (WS_EX_CLIENTEDGE as isize)
+        } else {
+            ex & !(WS_EX_CLIENTEDGE as isize)
+        };
+        if new_ex != ex {
+            SetWindowLongA(hwnd, GWL_EXSTYLE, new_ex);
+            SetWindowPos(
+                hwnd,
+                ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+/// Switch `hwnd_main` into true borderless low-distraction fullscreen (hiding title, menu, status bar, and taskbar).
+pub fn enter_fullscreen(
+    hwnd_main: HWND,
+    editor: RichEdit,
+    hwnd_preview: HWND,
+    hwnd_status: HWND,
+) -> SavedWindowState {
+    unsafe {
+        let style = GetWindowLongA(hwnd_main, GWL_STYLE);
+        let mut placement = WINDOWPLACEMENT {
+            length: core::mem::size_of::<WINDOWPLACEMENT>() as UINT,
+            ..WINDOWPLACEMENT::default()
+        };
+        GetWindowPlacement(hwnd_main, &mut placement);
+
+        SetMenu(hwnd_main, ptr::null_mut());
+        if !hwnd_status.is_null() {
+            ShowWindow(hwnd_status, SW_HIDE);
+        }
+        set_client_edge(editor.0, false);
+        set_client_edge(hwnd_preview, false);
+        editor.set_margins(16, 16);
+
+        let screen_w = GetSystemMetrics(SM_CXSCREEN).max(640);
+        let screen_h = GetSystemMetrics(SM_CYSCREEN).max(480);
+        let fs_style =
+            (style & !(WS_OVERLAPPEDWINDOW as isize)) | (WS_POPUP as isize) | (WS_CLIPCHILDREN as isize) | (WS_VISIBLE as isize);
+        SetWindowLongA(hwnd_main, GWL_STYLE, fs_style);
+        SetWindowPos(
+            hwnd_main,
+            HWND_TOP,
+            0,
+            0,
+            screen_w,
+            screen_h,
+            SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+        );
+
+        SavedWindowState { style, placement }
+    }
+}
+
+/// Restore normal window frame, menu bar, status bar, and previous placement from fullscreen.
+pub fn exit_fullscreen(
+    hwnd_main: HWND,
+    editor: RichEdit,
+    hwnd_preview: HWND,
+    hwnd_status: HWND,
+    hmenu: HMENU,
+    saved: &SavedWindowState,
+) {
+    unsafe {
+        SetWindowLongA(hwnd_main, GWL_STYLE, saved.style);
+        SetMenu(hwnd_main, hmenu);
+        if !hwnd_status.is_null() {
+            ShowWindow(hwnd_status, SW_SHOW);
+        }
+        set_client_edge(editor.0, true);
+        set_client_edge(hwnd_preview, true);
+        editor.set_margins(0, 0);
+
+        SetWindowPlacement(hwnd_main, &saved.placement);
+        SetWindowPos(
+            hwnd_main,
+            ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+pub fn destroy_menu(hmenu: HMENU) {
+    if !hmenu.is_null() {
+        unsafe {
+            DestroyMenu(hmenu);
+        }
     }
 }
 
@@ -415,6 +533,18 @@ impl RichEdit {
     pub fn scroll_caret(self) {
         unsafe {
             SendMessageA(self.0, EM_SCROLLCARET, 0, 0);
+        }
+    }
+
+    pub fn set_margins(self, left: u16, right: u16) {
+        let lp = ((right as u32) << 16) | (left as u32);
+        unsafe {
+            SendMessageA(
+                self.0,
+                EM_SETMARGINS,
+                EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                lp as LPARAM,
+            );
         }
     }
 
