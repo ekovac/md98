@@ -61,7 +61,17 @@ cargo test -p md98-core
 
 # Cross-compile dist/md98.exe (i586-rust9x-windows-msvc) and run static PE32 + ISA audit
 ./scripts/build_win98.sh md98-win32 md98
+
+# Run headless Windows 98 SE E2E verification (requires QEMU VM setup)
+.venv/bin/python3 infra/win98-mcp/server.py run-e2e \
+  --fixture fixtures/gfm_kitchen_sink.md \
+  --extra-args=--dump-metrics \
+  --screenshot /tmp/gfm_check.png
 ```
+
+For full setup details, see:
+- [docs/TOOLCHAIN.md](docs/TOOLCHAIN.md) — Containerized `rust9x` (`i586`) cross-compilation toolchain, `r9xrsrt`, `xwin`, and PE32/ISA auditing.
+- [docs/QEMU_TESTING.md](docs/QEMU_TESTING.md) — Headless Windows 98 SE QEMU VM setup, `win98_agent.exe`, and `ready_desktop` snapshot workflow.
 
 ## License
 
